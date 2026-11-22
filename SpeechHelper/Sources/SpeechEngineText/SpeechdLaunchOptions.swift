@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 public struct SpeechdLaunchOptions: Equatable {
     public var modelID: String?
@@ -17,7 +21,13 @@ public struct SpeechdLaunchOptions: Equatable {
     public var stepMilliseconds = 80
     /// Maximum length of one utterance (one engine stream session); see `UtteranceLimit`.
     public var utteranceLimit = UtteranceLimit()
+    /// `--pause-gate hold|drop`: what a Voxtral session does with a pause (`PauseGate`).
+    /// Nil steps every 80 ms through it, as before.
+    public var pauseGate: PauseGate.Mode?
     public var benchmark: SpeechdBenchmarkOptions?
+    /// `--transcribe <manifest.json>`: transcribe each recording of an
+    /// agent-dictation manifest in its own session, print the texts, and exit.
+    public var transcribeManifest: String?
 
     public init() {}
 }
@@ -133,8 +143,17 @@ public enum SpeechdOptionParser {
                     throw SpeechdOptionError.invalidValue(flag)
                 }
                 options.utteranceLimit = UtteranceLimit(seconds: seconds)
+            case "--pause-gate":
+                guard let mode = PauseGate.Mode(rawValue: try value(flag)) else {
+                    throw SpeechdOptionError.invalidValue(flag)
+                }
+                options.pauseGate = mode
             case "--bench":
                 benchmarkEnabled = true
+            case "--transcribe":
+                let path = try value(flag)
+                guard !path.isEmpty else { throw SpeechdOptionError.invalidValue(flag) }
+                options.transcribeManifest = path
             case "--seconds":
                 guard let seconds = Int(try value(flag)), seconds > 0,
                       !16_000.multipliedReportingOverflow(by: seconds).overflow
@@ -192,6 +211,9 @@ public enum SpeechdOptionParser {
             throw SpeechdOptionError.invalidValue(sawBenchmarkOnlyFlag)
         }
 
+        if benchmarkEnabled, options.transcribeManifest != nil {
+            throw SpeechdOptionError.mutuallyExclusive("--bench", "--transcribe")
+        }
         if options.modelID != nil, options.modelDirectory != nil {
             throw SpeechdOptionError.mutuallyExclusive("--model", "--model-dir")
         }

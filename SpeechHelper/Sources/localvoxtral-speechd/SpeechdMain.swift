@@ -27,6 +27,10 @@ struct SpeechdMain {
             try await StreamingSpeechBenchmark.run(options)
             return
         }
+        if options.transcribeManifest != nil {
+            try await ManifestTranscription.run(options)
+            return
+        }
 
         // Exit if the supervising app dies, so a killed app never orphans the model. The
         // watchdog guards the load too: a crash mid-load must not leave the helper loading
@@ -49,7 +53,8 @@ struct SpeechdMain {
                 transcriptionDelayMs: options.transcriptionDelayMs,
                 cacheLimitMB: options.cacheLimitMB,
                 stepMilliseconds: options.stepMilliseconds,
-                utteranceLimit: options.utteranceLimit
+                utteranceLimit: options.utteranceLimit,
+                pauseGate: options.pauseGate
             )
 
             // A listener that dies in a live process is invisible to the supervisor (it only
