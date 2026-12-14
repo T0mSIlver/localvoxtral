@@ -55,6 +55,38 @@ final class SessionClockTests: XCTestCase {
         XCTAssertEqual(presenter.presented.count, 1, "the failure reaches the presenter")
     }
 
+    /// Mistral's hosted upgrade often takes over a second (#2080): a
+    /// Mistral session must still be connecting at 1 s and time out only at
+    /// the hosted timeout.
+    func testAMistralSessionWaitsTheHostedConnectTimeout() async {
+        let clock = ManualSessionClock()
+        let presenter = RecordingConnectionFailurePresenter()
+        let viewModel = makeViewModel(clock: clock, presenter: presenter)
+        viewModel.phase = .connecting
+        viewModel.session.sessionRealtimeConfiguration = RealtimeSessionConfiguration(
+            endpoint: URL(string: "wss://api.mistral.ai/v1/audio/transcriptions/realtime")!,
+            apiKey: "k", model: "m", usageBackend: .mistral)
+        viewModel.session.scheduleConnectTimeout()
+        let timeoutTask = viewModel.session.connectTimeoutTask
+
+        await clock.waitForSleepers(1)
+        clock.advance(by: TimingConstants.hostedConnectTimeout - 0.01)
+        XCTAssertEqual(clock.pendingSleepers, 1, "one hundredth short, the timeout has not fired")
+        XCTAssertTrue(viewModel.isConnectingRealtimeSession)
+        XCTAssertTrue(presenter.presented.isEmpty)
+
+        clock.advance(by: 0.01)
+        await clock.waitForSleepers(1)
+        clock.advance(by: TimingConstants.connectTimeoutSocketErrorGrace)
+        await timeoutTask?.value
+
+        XCTAssertFalse(viewModel.isConnectingRealtimeSession)
+        XCTAssertEqual(viewModel.statusText, "Connection timed out.")
+        XCTAssertTrue(
+            viewModel.lastError?.contains("No connection response received in 5 seconds") == true,
+            viewModel.lastError ?? "no error")
+    }
+
     func testMicrophonePromptTimeoutRunsOnTheClock() async {
         let clock = ManualSessionClock()
         let microphone = FakeMicrophoneCaptureService()

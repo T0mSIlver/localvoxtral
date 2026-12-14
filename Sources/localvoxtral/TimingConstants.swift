@@ -17,8 +17,21 @@ enum TimingConstants {
 
     // MARK: - Connection
 
-    /// How long to wait for a WebSocket to reach `.connected` before timing out.
+    /// How long to wait for a WebSocket to reach `.connected` before timing
+    /// out, for the bundled helper and the user's own server: a socket on
+    /// those that has not opened in a second is not coming up.
     static let connectTimeout: TimeInterval = 1.0
+
+    /// The same wait for Mistral's hosted endpoint, whose WebSocket upgrade
+    /// took 0.45 to 2.9 s in one user's measurements, 5 of 12 over a second,
+    /// with TLS done in 20 ms (#2080). Audio captured meanwhile is held until
+    /// `session.created` and sent then, so the wait loses no words.
+    static let hostedConnectTimeout: TimeInterval = 5.0
+
+    /// The connect timeout for a session whose socket `backend` serves.
+    static func connectTimeout(for backend: UsageEntry.Backend?) -> TimeInterval {
+        backend == .mistral ? hostedConnectTimeout : connectTimeout
+    }
 
     /// How long a start waits on a microphone prompt nobody answers.
     static let microphonePermissionPromptTimeout: TimeInterval = 120
