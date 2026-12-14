@@ -22,9 +22,11 @@ let package = Package(
     ],
     dependencies: [
         // Pinned to mlx-audio-swift's own resolved graph (its Package.resolved), except
-        // swift-transformers. mlx-swift 0.33.0 is upstream's floor; it is past the #428
-        // evalLock deadlock that 0.31.4 and 0.31.5 carry.
-        .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.33.0"),
+        // swift-transformers and mlx-swift. Upstream's floor is mlx-swift 0.33.0; 0.33.1 carries
+        // MLX 0.32.5, whose 4-bit matmul reads each weight once for the 3 to 16 rows a Voxtral
+        // encoder step multiplies (ml-explore/mlx#4787). Both are past the #428 evalLock
+        // deadlock that 0.31.4 and 0.31.5 carry.
+        .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.33.1"),
         // Pinned but not directly imported: it's a transitive dep of mlx-audio-swift, and
         // >=1.2 fails to compile under Xcode 26 (the xcodebuild packaging lane). Pinning it
         // here freezes the whole graph to 1.1.9. (SPM warns it's "unused" — expected.)
@@ -34,13 +36,14 @@ let package = Package(
         // vendored+patched before #226). Pinned to a full-SHA revision, not a tag, so the
         // exact reviewed tree is reproducible — see DEPENDENCY.md for the upgrade procedure.
         //
-        // 3736445 is upstream's merge of the Nemotron Unified port (Neywa-Labs/mlx-audio-swift
-        // #374, 2026-11-07), which the catalog's Unified entry needs. It still carries #232
-        // (quantized-tied-embedding loader, required by the catalog's -qhead model,
-        // SpeechModelCatalog) and the Nemotron 3.5 streaming session.
+        // 3b7a255 is upstream's merge of #383 (2026-11-09): Voxtral Realtime loads a
+        // half-precision checkpoint's float32 norm and bias weights in half precision, which
+        // keeps a step in float16. It still carries the Nemotron Unified port (#374), which the
+        // catalog's Unified entry needs, and #232 (quantized-tied-embedding loader, required by
+        // the catalog's -qhead model, SpeechModelCatalog).
         .package(
             url: "https://github.com/Neywa-Labs/mlx-audio-swift.git",
-            revision: "373644559fe15f3e8a4d3f68d36b94a111e66dbb"
+            revision: "3b7a25535e749660cf1af127c3bf82357a47df04"
         ),
     ],
     targets: [

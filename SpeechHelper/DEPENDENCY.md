@@ -22,11 +22,19 @@ checkout — we no longer keep a copy here.
 ```
 .package(
     url: "https://github.com/Neywa-Labs/mlx-audio-swift.git",
-    revision: "373644559fe15f3e8a4d3f68d36b94a111e66dbb"
+    revision: "3b7a25535e749660cf1af127c3bf82357a47df04"
 )
 ```
 
-`3736445` is upstream's merge of the Nemotron Unified port
+`3b7a255` is upstream's merge of
+[#383](https://github.com/Neywa-Labs/mlx-audio-swift/pull/383) (2026-11-09): `sanitize` casts a
+checkpoint's float32 weights to the dtype of its first conv weight. The catalog's 4-bit `-qhead`
+checkpoint stores that conv in float16 and 300 norm and bias tensors in float32, which made every
+activation float32 and each 4-bit matmul convert its scales and biases on every call. speechd
+used to cast them itself after loading (#2075); upstream now does it while loading, so that cast
+is gone. The five other commits since `3736445` touch other models only.
+
+The pin before, `3736445`, was upstream's merge of the Nemotron Unified port
 ([#374](https://github.com/Neywa-Labs/mlx-audio-swift/pull/374), 2026-11-07), 67 commits past
 `902920c`. Against the fork commit the Unified entry was measured on (`c793e5c`), review changed
 the port in four ways speechd sees: the buffered encoder is no longer `MLX.compile`d per window
@@ -148,8 +156,11 @@ casts; `VoxtralRealtimeStreamSession.swift` differed only in the delta routing b
 Upstream's manifest uses `.upToNextMajor` for every dependency, so unconstrained resolution can
 drift onto known-bad versions. We pin the two risky ones exactly:
 
-- **mlx-swift `exact: "0.33.0"`** — matches upstream's own `Package.resolved` and its manifest
-  floor. Never resolve to 0.31.4 or 0.31.5, which carry the `evalLock` deadlock
+- **mlx-swift `exact: "0.33.1"`** — one patch past upstream's own `Package.resolved` and its
+  manifest floor (0.33.0). It carries MLX 0.32.5, whose `affine_qmv_mma` kernel
+  ([mlx#4787](https://github.com/ml-explore/mlx/pull/4787)) reads each 4-bit weight once for
+  the 3 to 16 rows a Voxtral encoder step multiplies instead of once a row, and whose ops keep
+  the caller's stream ([mlx#4746](https://github.com/ml-explore/mlx/pull/4746)). Never resolve to 0.31.4 or 0.31.5, which carry the `evalLock` deadlock
   ([mlx-swift#428](https://github.com/ml-explore/mlx-swift/issues/428), fixed in 0.31.6). Its
   manifest needs swift-tools-version 6.3.
 - **swift-transformers `exact: "1.1.9"`** — must stay **< 1.2**: 1.2+ fails to compile under
