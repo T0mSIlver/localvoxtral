@@ -986,7 +986,7 @@ extension DictationSessionController {
 
     func scheduleConnectTimeout() {
         cancelConnectTimeout()
-        let timeout = TimingConstants.connectTimeout
+        let timeout = TimingConstants.connectTimeout(for: sessionRealtimeConfiguration?.usageBackend)
         let clock = dependencies.clock
         connectTimeoutTask = Task { [weak self] in
             await clock.sleep(.seconds(timeout))
