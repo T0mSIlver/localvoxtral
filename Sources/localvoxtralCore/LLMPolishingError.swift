@@ -32,9 +32,15 @@ package enum LLMPolishingError: Error, LocalizedError, Sendable {
     }
 
     /// `errorDescription` without the response body, which can quote the
-    /// request and so the dictated text: the part safe to log public.
+    /// request and so the dictated text: the part safe to log public. Keeps
+    /// only the HTTP status and, when present, a validated machine error code.
     package var publicLogDescription: String {
-        if case .requestFailed(let statusCode, _) = self { return "LLM request failed (HTTP \(statusCode))." }
+        if case .requestFailed(let statusCode, let body) = self {
+            if let code = PolishOutcomeClassifier.providerErrorCode(inBody: body) {
+                return "LLM request failed (HTTP \(statusCode), code \(code))."
+            }
+            return "LLM request failed (HTTP \(statusCode))."
+        }
         return errorDescription ?? "LLM error."
     }
 

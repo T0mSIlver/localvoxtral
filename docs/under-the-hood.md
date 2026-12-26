@@ -165,8 +165,11 @@ read from Mistral's model list. Polishing can therefore also run on Mistral's
 other chat models, or on partner models Mistral hosts, such as Z.ai's GLM 5.3
 (zai-glm-5-3).
 
-GLM does not accept reasoning off, so polishing asks it for its lowest
-setting, low. Models without reasoning get no reasoning setting at all.
+GLM, Mistral 5 and Mistral Large 4 do not accept reasoning off, so polishing
+asks them for their lowest setting, `low`. Mistral 5 also uses
+model-controlled temperature (driven by its reasoning effort), so the app
+leaves sampling parameters out when calling Mistral 5. Models without
+reasoning get no reasoning setting at all.
 
 ### Your terms with Voxtral Realtime 3
 

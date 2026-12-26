@@ -100,7 +100,7 @@ package enum PolishOutcomeClassifier {
                     summary,
                     endpointURL: endpointURL
                 ),
-                publicSummary: llmPolishingRejectionMessage(statusCode: statusCode, body: "")
+                publicSummary: llmPolishingRejectionPublicSummary(statusCode: statusCode, body: body)
             )
         case .some(.timedOut(let seconds)):
             // The endpoint was reachable and simply slow — a long
@@ -166,26 +166,109 @@ package enum PolishOutcomeClassifier {
     /// the technical details) `lastError`, which Settings renders as the
     /// one-line failure summary. The body goes to the log.
     package static func llmPolishingRejectionMessage(statusCode: Int, body: String) -> String {
-        let reason: String
-        switch statusCode {
-        case 401, 403:
-            reason = "rejected the API key"
-        case 404:
-            reason = "has no such model or path"
-        case 422:
-            reason = "rejected the request body"
-        case 429:
-            reason = "is rate limiting or out of quota"
-        case 500...599:
-            reason = "failed to answer"
-        default:
-            reason = "rejected the request"
-        }
+        let reason = llmPolishingRejectionReason(statusCode: statusCode)
         let head = "The LLM polishing endpoint \(reason) (HTTP \(statusCode))"
         guard let detail = providerErrorMessage(inBody: body) else {
             return head + "."
         }
         return "\(head): \(detail)"
+    }
+
+    /// Provider-text-free rejection summary safe for `.public` logs: includes
+    /// the HTTP status and, when present, a validated machine error code.
+    package static func llmPolishingRejectionPublicSummary(statusCode: Int, body: String) -> String {
+        let reason = llmPolishingRejectionReason(statusCode: statusCode)
+        if let code = providerErrorCode(inBody: body) {
+            return "The LLM polishing endpoint \(reason) (HTTP \(statusCode), code \(code))."
+        }
+        return "The LLM polishing endpoint \(reason) (HTTP \(statusCode))."
+    }
+
+    private static func llmPolishingRejectionReason(statusCode: Int) -> String {
+        switch statusCode {
+        case 401, 403:
+            return "rejected the API key"
+        case 404:
+            return "has no such model or path"
+        case 422:
+            return "rejected the request body"
+        case 429:
+            return "is rate limiting or out of quota"
+        case 500...599:
+            return "failed to answer"
+        default:
+            return "rejected the request"
+        }
+    }
+
+    private struct ProviderErrorCodeEnvelope: Decodable {
+        struct NestedError: Decodable {
+            let code: RawCode?
+
+            private enum CodingKeys: String, CodingKey {
+                case code
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                code = try? container.decodeIfPresent(RawCode.self, forKey: .code)
+            }
+        }
+
+        struct RawCode: Decodable {
+            let value: String?
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.singleValueContainer()
+                if (try? container.decode(Bool.self)) != nil {
+                    value = nil
+                } else if let intValue = try? container.decode(Int.self) {
+                    value = String(intValue)
+                } else if let stringValue = try? container.decode(String.self) {
+                    value = stringValue
+                } else {
+                    value = nil
+                }
+            }
+        }
+
+        let code: RawCode?
+        let error: NestedError?
+
+        private enum CodingKeys: String, CodingKey {
+            case code
+            case error
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            code = try? container.decodeIfPresent(RawCode.self, forKey: .code)
+            error = try? container.decodeIfPresent(NestedError.self, forKey: .error)
+        }
+    }
+
+    /// A short machine-readable error code (`code` or `error.code`) safe for
+    /// `.public` logs. Accepts only JSON integers or ASCII identifier strings
+    /// matching `^[A-Za-z0-9._-]{1,40}$`; booleans, non-integer floats, nested
+    /// values, whitespace, quotes and prose are rejected so dictated text can
+    /// never leak through a provider error body.
+    package static func providerErrorCode(inBody body: String) -> String? {
+        guard let data = body.data(using: .utf8),
+              let envelope = try? JSONDecoder().decode(ProviderErrorCodeEnvelope.self, from: data)
+        else { return nil }
+        let candidate = envelope.code?.value ?? envelope.error?.code?.value
+        guard let candidate, isValidProviderErrorCode(candidate) else { return nil }
+        return candidate
+    }
+
+    private static func isValidProviderErrorCode(_ value: String) -> Bool {
+        guard (1...40).contains(value.count) else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || scalar == "." || scalar == "_" || scalar == "-"
+        }
     }
 
     /// The provider's own error sentence, pulled out of a JSON error body and

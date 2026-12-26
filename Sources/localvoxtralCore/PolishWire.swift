@@ -28,7 +28,9 @@ package enum LLMPolishingRequestShape: String, Sendable {
     /// and never the `x-bf-passthrough-extra-params` header, even when the
     /// configuration carries them (a catalog model's sampling defaults do).
     /// Those four are llama.cpp / mlx-lm / Bifrost extras with no Mistral
-    /// equivalent.
+    /// equivalent. Mistral 5 models also omit `temperature`, `top_p` and
+    /// `presence_penalty` because Mistral 5 controls temperature via
+    /// `reasoning_effort` and refuses custom values (#2084).
     ///
     /// `reasoning_effort` asks for the least reasoning the model takes
     /// (`MistralReasoningEffort`): polishing must never pay a reasoning
@@ -52,12 +54,16 @@ package enum LLMPolishingRequestShape: String, Sendable {
 
 /// What a Mistral request says about reasoning. Mistral answers 400 for a
 /// value the model does not take, so this is per model, not a constant:
-/// measured 2026-09-18 against the live API.
+/// measured 2026-09-18 against the live API, updated for Mistral Large 4
+/// (2026-10-29) and Mistral 5 (#2084).
 package enum MistralReasoningEffort: String, Sendable {
-    /// `"none"`: reasoning switched off — Mistral's own reasoning models.
+    /// `"none"`: reasoning switched off — Mistral's own reasoning models that
+    /// accept it (such as Mistral Medium 3.5 and Mistral Small 4).
     case off
-    /// GLM rejects `none` (it takes `low`/`high`/`max`) and reasons at length
-    /// when the field is absent; `low` answers a short polish with no trace.
+    /// GLM, Mistral 5 and Mistral Large 4 reject `none` (GLM and Mistral 5
+    /// take `low`/`high`/`max`; Mistral Large 4 takes `low`/`medium`/`high`)
+    /// and reason at length when the field is absent; `low` asks for the
+    /// lowest reasoning effort they accept.
     case low
     /// The field is not sent: a model without reasoning rejects it outright
     /// ("reasoning_effort is not enabled for this model").
@@ -65,8 +71,9 @@ package enum MistralReasoningEffort: String, Sendable {
     /// For work nobody is waiting on (term suggestions). `/v1/models` only
     /// says WHETHER a model reasons, not which levels it takes, but `"high"`
     /// is the one value every reasoning model accepted (live API, 2026-09-19:
-    /// GLM takes low/high/max, Mistral's own models none/high) — one below
-    /// the top on GLM, the top elsewhere, and no per-model table.
+    /// GLM and Mistral 5 take low/high/max, Mistral Large 4 low/medium/high,
+    /// older Mistral reasoning models none/high) — one below the top on GLM
+    /// and Mistral 5, the top elsewhere, and no per-model table.
     case high
 
     package var wireValue: String? {
@@ -86,12 +93,26 @@ package enum MistralReasoningEffort: String, Sendable {
     /// to reason, which is what the default model does. The app's
     /// `forModel(_:catalog:)` also asks the catalog.
     package static func forModel(_ modelID: String) -> Self {
-        isGLM(modelID) ? .low : .off
+        (isGLM(modelID) || isMistral5(modelID) || isMistralLarge4(modelID)) ? .low : .off
     }
 
     /// Z.ai's GLM models, which Mistral's API also serves.
     package static func isGLM(_ modelID: String) -> Bool {
         modelID.lowercased().split(separator: "-").contains("glm")
+    }
+
+    /// Mistral 5 family (`mistral-5-*`, e.g. `mistral-5-flash`,
+    /// `mistral-5-nano`, `mistral-5-flash-2612`, `mistral-5-latest`).
+    package static func isMistral5(_ modelID: String) -> Bool {
+        let tokens = modelID.trimmed.lowercased().split(separator: "-")
+        return tokens.count >= 2 && tokens[0] == "mistral" && tokens[1] == "5"
+    }
+
+    /// Mistral Large 4 family (`mistral-large-4*`, e.g. `mistral-large-4`,
+    /// `mistral-large-4-2610`, `mistral-large-4-latest`).
+    package static func isMistralLarge4(_ modelID: String) -> Bool {
+        let tokens = modelID.trimmed.lowercased().split(separator: "-")
+        return tokens.count >= 3 && tokens[0] == "mistral" && tokens[1] == "large" && tokens[2] == "4"
     }
 }
 
@@ -345,12 +366,18 @@ extension LLMPolishingConfiguration {
             "model": model,
             "messages": systemMessages + request.userPrompts.map { ["role": "user", "content": $0] },
         ]
-        body["temperature"] = samplingDefaults?.temperature ?? 0.3
-        if let topP = samplingDefaults?.topP {
-            body["top_p"] = topP
-        }
-        if let presencePenalty = samplingDefaults?.presencePenalty {
-            body["presence_penalty"] = presencePenalty
+        // Mistral 5 controls sampling through `reasoning_effort` and refuses
+        // custom `temperature` with HTTP 400 (code 3051); omit sampling
+        // parameters for Mistral 5 on Mistral's hosted API (#2084).
+        let omitsSampling = requestShape == .mistral && MistralReasoningEffort.isMistral5(model)
+        if !omitsSampling {
+            body["temperature"] = samplingDefaults?.temperature ?? 0.3
+            if let topP = samplingDefaults?.topP {
+                body["top_p"] = topP
+            }
+            if let presencePenalty = samplingDefaults?.presencePenalty {
+                body["presence_penalty"] = presencePenalty
+            }
         }
         if let maxTokens = request.maxTokens {
             body["max_tokens"] = maxTokens
