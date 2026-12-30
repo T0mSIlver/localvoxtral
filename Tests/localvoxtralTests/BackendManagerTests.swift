@@ -1289,6 +1289,46 @@ final class BackendManagerTests: XCTestCase {
         XCTAssertTrue(supervisorFactory.createdConfigurations.isEmpty)
     }
 
+    func testLocalCheckpointOverrideSkipsDownloadAndPassesModelDir() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lvx-bm-local-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: tmp) }
+
+        try Data(#"{"model_type":"cohere_asr_v2"}"#.utf8)
+            .write(to: tmp.appendingPathComponent("config.json"))
+        try Data().write(to: tmp.appendingPathComponent("model.safetensors"))
+
+        let preparer = FakeModelPreparer()
+        let factory = FakeSupervisorFactory()
+        let override = try XCTUnwrap(
+            SpeechLocalCheckpointOverride.resolve(
+                directoryPath: tmp.path,
+                transcriptModeOverride: "verbatim"
+            )
+        )
+        let manager = BackendManager(
+            modelPreparer: preparer,
+            layout: BackendInstallLayout(root: tmp),
+            legacyPortDefense: FixedLegacyPortDefense(outcome: .available),
+            localSpeechCheckpointProvider: { override },
+            supervisorFactory: { configuration in
+                factory.makeSupervisor(configuration: configuration)
+            }
+        )
+
+        try await manager.ensureReady(dictation: true, polishing: false)
+        XCTAssertTrue(preparer.prepareCalls.isEmpty, "local --model-dir override must never invoke HFModelDownloader")
+        let config = try XCTUnwrap(factory.createdConfigurations.first)
+        XCTAssertTrue(config.arguments.contains("--model-dir"))
+        XCTAssertTrue(config.arguments.contains(tmp.path))
+        XCTAssertFalse(config.arguments.contains("--model"))
+        XCTAssertTrue(config.arguments.contains("--engine"))
+        XCTAssertTrue(config.arguments.contains("cohere"))
+        XCTAssertTrue(config.arguments.contains("--transcript-mode"))
+        XCTAssertTrue(config.arguments.contains("verbatim"))
+    }
+
     private func makeManager(
         modelPreparer: FakeModelPreparer = FakeModelPreparer(),
         legacyPortDefense: any LegacyVoxmlxPortDefending = FixedLegacyPortDefense(outcome: .available),

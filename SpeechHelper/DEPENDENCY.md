@@ -1,8 +1,9 @@
 # Dependency: mlx-audio-swift streaming ASR
 
-`SpeechEngine` drives [`Neywa-Labs/mlx-audio-swift`](https://github.com/Neywa-Labs/mlx-audio-swift)'s
-(formerly `Blaizzy/mlx-audio-swift`; the old links redirect)
-VoxtralRealtime and NemotronASR engines as an **upstream SwiftPM dependency** (product
+`SpeechEngine` drives [`T0mSIlver/mlx-audio-swift`](https://github.com/T0mSIlver/mlx-audio-swift)'s
+staging fork of [`Neywa-Labs/mlx-audio-swift`](https://github.com/Neywa-Labs/mlx-audio-swift)
+(formerly `Blaizzy/mlx-audio-swift`; the old links redirect) for the
+VoxtralRealtime, NemotronASR, and CohereTranscribe2 engines as a SwiftPM dependency (product
 `MLXAudioSTT`, MIT-licensed). VoxtralRealtime used to be vendored into `Sources/SpeechEngine/`
 with local patches; those patches were upstreamed (see below), so we depend instead of vendor.
 
@@ -21,12 +22,24 @@ checkout — we no longer keep a copy here.
 
 ```
 .package(
-    url: "https://github.com/Neywa-Labs/mlx-audio-swift.git",
-    revision: "3b7a25535e749660cf1af127c3bf82357a47df04"
+    url: "https://github.com/T0mSIlver/mlx-audio-swift.git",
+    revision: "f487cdcd30bd0db55137ab982069872298ba3bf4"
 )
 ```
 
-`3b7a255` is upstream's merge of
+`f487cdcd` (`staging/own-voice-2026-12-30` on `T0mSIlver/mlx-audio-swift`) stacks three verified
+commits cleanly on top of upstream `Neywa-Labs/mlx-audio-swift` `ea001a1` (`v0.2.2`, which adds
+`CohereTranscribe2Model` and raises `swift-transformers` to `1.4.0` / `swift-huggingface` to
+`1.0.1`):
+- `feat/cohere2-context-prompt`: `CohereTranscribe2Options` (`context`, `contextTerms`,
+  `maxContextTokens = 256`) and `encodeContextTerms` for custom `own-voice` Cohere 2 checkpoints
+  (fork-only; stock Cohere 2 regresses on context injection).
+- `feat/voxtral-80ms-prefix-nudge`: `VoxtralRealtimeWordNudge`, `encodePrefixTerms`
+  (`maxSlots = 448`), `prefixTokenIds`, and same-step stream emission (`LVX-130`).
+- `fix/voxtral-encoder-sliding-window` (upstream PR `Neywa-Labs/mlx-audio-swift#420`): fixes
+  `LVX-131` 15 s encoder sliding-window reset.
+
+The pin before, `3b7a255`, was upstream's merge of
 [#383](https://github.com/Neywa-Labs/mlx-audio-swift/pull/383) (2026-11-09): `sanitize` casts a
 checkpoint's float32 weights to the dtype of its first conv weight. The catalog's 4-bit `-qhead`
 checkpoint stores that conv in float16 and 300 norm and bias tensors in float32, which made every
@@ -163,11 +176,9 @@ drift onto known-bad versions. We pin the two risky ones exactly:
   the caller's stream ([mlx#4746](https://github.com/ml-explore/mlx/pull/4746)). Never resolve to 0.31.4 or 0.31.5, which carry the `evalLock` deadlock
   ([mlx-swift#428](https://github.com/ml-explore/mlx-swift/issues/428), fixed in 0.31.6). Its
   manifest needs swift-tools-version 6.3.
-- **swift-transformers `exact: "1.1.9"`** — must stay **< 1.2**: 1.2+ fails to compile under
-  Xcode 26 (the xcodebuild packaging lane that produces the shippable Metal binary). Upstream
-  requires only 1.1.6 or later, though its own resolved graph runs 1.3.4. Not directly imported
-  here — it's a transitive dep of mlx-audio-swift — so SPM warns it's "unused"; that's expected,
-  the pin exists to freeze the whole graph below 1.2.
+- **swift-transformers `exact: "1.4.0"`** — required by upstream `mlx-audio-swift` `ea001a1`
+  (`v0.2.2`) and built under Xcode 27 / Swift 6.4. Pinned exact as a transitive constraint to
+  keep resolution deterministic.
 
 This mlx-swift may differ from `PolishHelper`'s (0.31.6). Both helpers share the app's
 `mlx-swift_Cmlx.bundle`, which holds the polishing helper's Metal kernels. So `package_app.sh`
@@ -175,7 +186,7 @@ ships this helper's kernels as `localvoxtral-speechd.metallib`, and the helper s
 `GPU.metallib` to them at launch (`SpeechMetalLibrary`, which needs mlx-swift 0.32 or later).
 On the shared kernels, Nemotron emitted no tokens with mlx-swift 0.32.3 (#1947).
 
-`swift-huggingface` (`exact: "0.12.0"`) matches upstream's resolved graph. Its swift-xet
+`swift-huggingface` (`exact: "1.0.1"`) matches upstream `ea001a1`'s resolved graph. Its swift-xet
 dependency sits behind the `Xet` trait, which nothing here enables, so the graph no longer pulls
 swift-xet or the swift-nio stack. `Package.resolved` is checked in (as in `PolishHelper`) to lock
 the full transitive closure.

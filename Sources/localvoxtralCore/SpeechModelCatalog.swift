@@ -6,6 +6,114 @@ import Foundation
 package enum SpeechEngineKind: String, Equatable, Sendable {
     case voxtral
     case nemotron
+    case cohere
+}
+
+/// Local `--model-dir` override for unpublished (`do_not_publish: true`) MLX
+/// checkpoints (e.g. `voxtral80-v11-enc12-qat4-mlx4` and
+/// `cohere2-v9v11-blend50-w80-q4fp16`). Skips Hugging Face downloads completely
+/// and infers the engine and explicit `transcription_delay_ms` from `config.json`.
+package struct SpeechLocalCheckpointOverride: Equatable, Sendable {
+    package static let directoryEnvKey = "LOCALVOXTRAL_SPEECH_MODEL_DIR"
+    package static let delayEnvKey = "LOCALVOXTRAL_SPEECH_DELAY_MS"
+    package static let transcriptModeEnvKey = "LOCALVOXTRAL_COHERE_TRANSCRIPT_MODE"
+
+    package let directoryPath: String
+    package let engine: SpeechEngineKind
+    package let transcriptionDelayMs: Int?
+    package let transcriptMode: String?
+
+    package init(
+        directoryPath: String,
+        engine: SpeechEngineKind,
+        transcriptionDelayMs: Int? = nil,
+        transcriptMode: String? = nil
+    ) {
+        self.directoryPath = directoryPath
+        self.engine = engine
+        self.transcriptionDelayMs = transcriptionDelayMs
+        self.transcriptMode = transcriptMode
+    }
+
+    package static func fromEnvironment(
+        _ environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> SpeechLocalCheckpointOverride? {
+        let dir = environment[directoryEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let delay = environment[delayEnvKey].flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let mode = environment[transcriptModeEnvKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return resolve(
+            directoryPath: dir,
+            transcriptionDelayMsOverride: delay,
+            transcriptModeOverride: mode
+        )
+    }
+
+    package static func resolve(
+        directoryPath: String?,
+        transcriptionDelayMsOverride: Int? = nil,
+        transcriptModeOverride: String? = nil
+    ) -> SpeechLocalCheckpointOverride? {
+        guard let raw = directoryPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        let expanded = (raw as NSString).expandingTildeInPath
+        let dirURL = URL(fileURLWithPath: expanded)
+        var engine: SpeechEngineKind = .voxtral
+        var configDelay: Int?
+        if let data = try? Data(contentsOf: dirURL.appendingPathComponent("config.json")),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            if let modelType = (obj["model_type"] as? String)?.lowercased() {
+                if modelType.contains("cohere") { engine = .cohere }
+                else if modelType.contains("nemotron") { engine = .nemotron }
+            }
+            if let delay = obj["transcription_delay_ms"] as? Int, delay > 0 {
+                configDelay = delay
+            }
+        }
+        let validDelay = (transcriptionDelayMsOverride.flatMap { $0 > 0 ? $0 : nil }) ?? configDelay
+        let validMode: String?
+        if let m = transcriptModeOverride, m == "clean" || m == "verbatim" {
+            validMode = m
+        } else {
+            validMode = engine == .cohere ? "clean" : nil
+        }
+        return SpeechLocalCheckpointOverride(
+            directoryPath: expanded,
+            engine: engine,
+            transcriptionDelayMs: validDelay,
+            transcriptMode: validMode
+        )
+    }
+
+    package enum ValidationError: Error, LocalizedError, Equatable {
+        case missingDirectory(String)
+        case missingConfig(String)
+        case missingWeights(String)
+
+        package var errorDescription: String? {
+            switch self {
+            case .missingDirectory(let p): return "Local speech checkpoint directory not found: \(p)"
+            case .missingConfig(let p): return "Local speech checkpoint missing config.json: \(p)"
+            case .missingWeights(let p): return "Local speech checkpoint missing .safetensors weights: \(p)"
+            }
+        }
+    }
+
+    package func validate(fileManager: FileManager = .default) throws {
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: directoryPath, isDirectory: &isDir), isDir.boolValue else {
+            throw ValidationError.missingDirectory(directoryPath)
+        }
+        let dirURL = URL(fileURLWithPath: directoryPath)
+        guard fileManager.fileExists(atPath: dirURL.appendingPathComponent("config.json").path) else {
+            throw ValidationError.missingConfig(directoryPath)
+        }
+        let entries = (try? fileManager.contentsOfDirectory(atPath: directoryPath)) ?? []
+        guard entries.contains(where: { $0.hasSuffix(".safetensors") }) else {
+            throw ValidationError.missingWeights(directoryPath)
+        }
+    }
 }
 
 package struct SpeechModelOption: Equatable, Sendable {

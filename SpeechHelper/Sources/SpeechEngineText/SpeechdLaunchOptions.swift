@@ -10,12 +10,23 @@ public struct SpeechdLaunchOptions: Equatable {
     /// development against a custom repo that intentionally follows main.
     public var modelRevision: String?
     public var modelDirectory: String?
-    /// `--engine voxtral|nemotron`, from the app's catalog. Nil infers the
-    /// engine from the model (`SpeechASREngineKind.resolve`).
+    /// `--engine voxtral|nemotron|cohere`, from the app's catalog. Nil infers
+    /// the engine from the model (`SpeechASREngineKind.resolve`).
     public var engine: SpeechASREngineKind?
     public var port: UInt16 = 8471
     public var parentPID: pid_t?
     public var transcriptionDelayMs: Int?
+    /// `--transcript-mode clean|verbatim` for engines with native output modes
+    /// (Cohere Transcribe 2). Nil defaults to `.clean` on Cohere 2.
+    public var transcriptMode: SpeechTranscriptMode?
+    /// `--trailing-silence-ms <ms>`: extra trailing silence fed on stop before
+    /// flush (e.g. `800` ms `pad08` for 80 ms Voxtral). Nil uses the engine default
+    /// (800 ms when Voxtral delay <= 80 ms, 0 otherwise).
+    public var trailingSilenceMilliseconds: Int?
+    /// `--nudge-window <k>` & `--nudge-threshold <tau>`: greedy word-nudge for
+    /// low-latency Voxtral (`8`, `0.35` by default when delay <= 80 ms; `0` disables).
+    public var wordNudgeWindow: Int?
+    public var wordNudgeThreshold: Float?
     public var cacheLimitMB = 2048
     /// The smallest streaming step (`--step-ms`); see `CoalescingStepFeed`.
     public var stepMilliseconds = 80
@@ -118,6 +129,28 @@ public enum SpeechdOptionParser {
                     throw SpeechdOptionError.invalidValue(flag)
                 }
                 options.transcriptionDelayMs = milliseconds
+            case "--transcript-mode":
+                guard let mode = SpeechTranscriptMode(rawValue: try value(flag).lowercased()) else {
+                    throw SpeechdOptionError.invalidValue(flag)
+                }
+                options.transcriptMode = mode
+            case "--trailing-silence-ms":
+                guard let milliseconds = Int(try value(flag)), milliseconds >= 0,
+                      milliseconds <= 5_000
+                else {
+                    throw SpeechdOptionError.invalidValue(flag)
+                }
+                options.trailingSilenceMilliseconds = milliseconds
+            case "--nudge-window":
+                guard let window = Int(try value(flag)), window >= 0, window <= 64 else {
+                    throw SpeechdOptionError.invalidValue(flag)
+                }
+                options.wordNudgeWindow = window
+            case "--nudge-threshold":
+                guard let threshold = Float(try value(flag)), threshold > 0, threshold <= 4.0 else {
+                    throw SpeechdOptionError.invalidValue(flag)
+                }
+                options.wordNudgeThreshold = threshold
             case "--cache-limit-mb":
                 guard let megabytes = Int(try value(flag)), megabytes >= 0 else {
                     throw SpeechdOptionError.invalidValue(flag)

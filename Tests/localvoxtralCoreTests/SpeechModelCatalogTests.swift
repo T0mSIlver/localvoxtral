@@ -117,4 +117,40 @@ final class SpeechModelCatalogTests: XCTestCase {
         XCTAssertTrue(label.hasPrefix("Nemotron 3.5 ASR Streaming 0.6B (8-bit) — "), label)
         XCTAssertTrue(label.hasSuffix(" GB"), label)
     }
+
+    func testLocalCheckpointOverrideInfersEngineAndDelay() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lvx-local-ckpt-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: tmp) }
+
+        let voxDir = tmp.appendingPathComponent("vox80")
+        try FileManager.default.createDirectory(at: voxDir, withIntermediateDirectories: true)
+        try Data(#"{"model_type":"voxtral_realtime","transcription_delay_ms":80}"#.utf8)
+            .write(to: voxDir.appendingPathComponent("config.json"))
+        try Data().write(to: voxDir.appendingPathComponent("model.safetensors"))
+
+        let vox = try XCTUnwrap(SpeechLocalCheckpointOverride.resolve(directoryPath: voxDir.path))
+        XCTAssertEqual(vox.engine, .voxtral)
+        XCTAssertEqual(vox.transcriptionDelayMs, 80)
+        XCTAssertNil(vox.transcriptMode)
+        XCTAssertNoThrow(try vox.validate())
+
+        let cohDir = tmp.appendingPathComponent("cohere2")
+        try FileManager.default.createDirectory(at: cohDir, withIntermediateDirectories: true)
+        try Data(#"{"model_type":"cohere_asr_v2"}"#.utf8)
+            .write(to: cohDir.appendingPathComponent("config.json"))
+        try Data().write(to: cohDir.appendingPathComponent("model.safetensors"))
+
+        let coh = try XCTUnwrap(
+            SpeechLocalCheckpointOverride.resolve(
+                directoryPath: cohDir.path,
+                transcriptModeOverride: "verbatim"
+            )
+        )
+        XCTAssertEqual(coh.engine, .cohere)
+        XCTAssertNil(coh.transcriptionDelayMs)
+        XCTAssertEqual(coh.transcriptMode, "verbatim")
+        XCTAssertNoThrow(try coh.validate())
+    }
 }

@@ -186,4 +186,27 @@ final class SpeechdLaunchOptionsTests: XCTestCase {
             )
         }
     }
+
+    func testCohereAndVoxtral80msTuningFlags() throws {
+        let cohere = try SpeechdOptionParser.parse([
+            "--model-dir", "/tmp/cohere2",
+            "--engine", "cohere",
+            "--transcript-mode", "verbatim",
+        ])
+        XCTAssertEqual(cohere.engine, .cohere)
+        XCTAssertEqual(cohere.modelDirectory, "/tmp/cohere2")
+        XCTAssertEqual(cohere.transcriptMode, .verbatim)
+
+        let vox = try SpeechdOptionParser.parse([
+            "--model-dir", "/tmp/vox80",
+            "--transcription-delay-ms", "80",
+            "--trailing-silence-ms", "800",
+            "--nudge-window", "8",
+            "--nudge-threshold", "0.35",
+        ])
+        XCTAssertEqual(vox.transcriptionDelayMs, 80)
+        XCTAssertEqual(vox.trailingSilenceMilliseconds, 800)
+        XCTAssertEqual(vox.wordNudgeWindow, 8)
+        XCTAssertEqual(vox.wordNudgeThreshold ?? 0, 0.35, accuracy: 1e-6)
+    }
 }
