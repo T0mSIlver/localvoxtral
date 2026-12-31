@@ -15,6 +15,13 @@ final class StopSecondPassTests: XCTestCase {
         XCTAssertGreaterThan(StopSecondPass.deadline(audioSeconds: 600), .milliseconds(4_500 * 2))
     }
 
+    func testTheBundledHelpersDeadlineGrowsWithItsDecode() {
+        XCTAssertEqual(StopSecondPass.bundledHelperDeadline(audioSeconds: 0), .milliseconds(2_500))
+        XCTAssertEqual(StopSecondPass.bundledHelperDeadline(audioSeconds: 60), .milliseconds(8_500))
+        // The slowest measured decode, 3.6 s for 71 s of audio, fits twice.
+        XCTAssertGreaterThan(StopSecondPass.bundledHelperDeadline(audioSeconds: 71), .milliseconds(3_600 * 2))
+    }
+
     /// #1867: a measured rate slower than the assumed one adds the upload's
     /// extra time, with margin, up to the cap; a faster or unmeasured link
     /// keeps the plain deadline, and a long dictation never gets less.

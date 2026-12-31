@@ -916,6 +916,18 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(makeStore().polishDismissedTermSuggestions, ["herdr", "SessionStart"])
     }
 
+    // MARK: - bundledSecondPassModelDirectory
+
+    func testTheSecondPassModelFolderIsReadFromDefaultsAtLaunch() {
+        let defaults = makeSettingsDefaults()
+        for (stored, expected) in [
+            (nil, nil), ("  ", nil), ("/models/c2", "/models/c2"), ("~/c2", NSHomeDirectory() + "/c2"),
+        ] as [(String?, String?)] {
+            defaults.set(stored, forKey: "debug.bundled_second_pass_model_directory")
+            XCTAssertEqual(makeSettings(defaults: defaults).bundledSecondPassModelDirectory, expected)
+        }
+    }
+
     // MARK: - debugLogRealtimeDeltas (issue #13 instrumentation)
 
     func testDebugLogRealtimeDeltas_defaultsToFalse() {

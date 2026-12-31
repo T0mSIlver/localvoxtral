@@ -39,9 +39,10 @@ plus three commits.
   [#432](https://github.com/Neywa-Labs/mlx-audio-swift/pull/432). The same commit adds
   `VoxtralRealtimeWordNudge` and `prefixTokenIds`, which stay on the fork: they exist for
   fine-tuned checkpoints that run at an 80 ms delay (`VoxtralDecodeTuning`).
-- Cohere Transcribe 2 takes a list of terms. speechd doesn't use that model.
+- Cohere Transcribe 2 takes a list of terms. speechd loads that model for the second
+  pass, when it is started with `--second-pass-model-dir`.
 
-When #420 and #432 are in a release, the fork carries only the 80 ms parts.
+When #420 and #432 are in a release, the fork carries only the 80 ms parts and the term list.
 
 The 26 upstream commits since the last pin leave the two engines' files alone but for four lines
 of the Voxtral encoder. They raise the floors to swift-transformers 1.4.0 and swift-huggingface

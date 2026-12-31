@@ -1084,10 +1084,16 @@ extension DictationSessionController {
 /// An Overlay Buffer dictation in Mistral API mode is transcribed a second
 /// time on stop, whole, by Mistral's batch model with the user's vocabulary
 /// and, with the trusted-endpoint opt-in, this dictation's context (#647).
+/// With `bundledSecondPassModelDirectory` set, a bundled dictation is too, by
+/// the speech helper's second model; nothing leaves the Mac, so the context
+/// goes without the opt-in.
 /// Its text replaces the realtime text only when it answers before a
 /// deadline; the commit then goes on exactly as it would have.
 extension DictationSessionController {
     struct StopSecondPassRequest {
+        let engine: StopSecondPass.Engine
+        /// The model the usage ledger names.
+        let model: String
         let wav: Data
         let audioSeconds: Double
         let apiKey: String
@@ -1153,14 +1159,35 @@ extension DictationSessionController {
             }
             Log.backends.notice("second pass running on an empty realtime transcript: the audio reached speech level")
         }
-        // The key and host the session dialed, never a fresh read of Settings.
-        guard let configuration = sessionRealtimeConfiguration,
-            !configuration.apiKey.isEmpty,
-            let endpoint = MistralBatchTranscription.endpoint(
-                forRealtimeEndpoint: configuration.endpoint)
-        else {
-            Log.backends.notice("second pass skipped: the session's endpoint has no batch route")
-            return nil
+        let audioSeconds = Double(pcm.count) / Double(AudioChunkBuffer.bytesPerSecond)
+        let engine: StopSecondPass.Engine
+        let model: String
+        let apiKey: String
+        let endpoint: URL
+        if sessionUsesManagedSpeechHelper {
+            guard audioSeconds <= StopSecondPass.bundledHelperMaxAudioSeconds else {
+                Log.backends.notice(
+                    "second pass skipped: \(Int(audioSeconds), privacy: .public)s of audio would hold the text back too long")
+                return nil
+            }
+            engine = .bundledHelper
+            model = ((settings.bundledSecondPassModelDirectory ?? "") as NSString).lastPathComponent
+            apiKey = ""
+            endpoint = ManagedBackendEndpoints.transcriptionURL
+        } else {
+            // The key and host the session dialed, never a fresh read of Settings.
+            guard let configuration = sessionRealtimeConfiguration,
+                !configuration.apiKey.isEmpty,
+                let batchEndpoint = MistralBatchTranscription.endpoint(
+                    forRealtimeEndpoint: configuration.endpoint)
+            else {
+                Log.backends.notice("second pass skipped: the session's endpoint has no batch route")
+                return nil
+            }
+            engine = .mistral
+            model = MistralBatchTranscription.model
+            apiKey = configuration.apiKey
+            endpoint = batchEndpoint
         }
         let contextTrusted = PolishContextClipboardReader.isPermittedContextEndpoint(
             endpoint,
@@ -1170,9 +1197,11 @@ extension DictationSessionController {
         // the context.
         let join = capture?.claudeJoin ?? context.claudeSessionJoin
         return StopSecondPassRequest(
+            engine: engine,
+            model: model,
             wav: DictationAudioRecording.wav(fromPCM16: pcm),
-            audioSeconds: Double(pcm.count) / Double(AudioChunkBuffer.bytesPerSecond),
-            apiKey: configuration.apiKey,
+            audioSeconds: audioSeconds,
+            apiKey: apiKey,
             endpoint: endpoint,
             terms: contextTermSources(
                 endpoint: endpoint, contextTrusted: contextTrusted, join: join,
@@ -1391,11 +1420,16 @@ extension DictationSessionController {
         armInterruptedCommitSave(sample: sample)
         let uploadRates = secondPassUploadRates
         let measuredRate = uploadRates.rate(for: request.endpoint)
-        let deadline = StopSecondPass.deadline(
-            audioSeconds: request.audioSeconds,
-            uploadBytes: request.wav.count,
-            measuredUploadBytesPerSecond: measuredRate
-        )
+        let deadline = switch request.engine {
+        case .mistral:
+            StopSecondPass.deadline(
+                audioSeconds: request.audioSeconds,
+                uploadBytes: request.wav.count,
+                measuredUploadBytesPerSecond: measuredRate
+            )
+        case .bundledHelper:
+            StopSecondPass.bundledHelperDeadline(audioSeconds: request.audioSeconds)
+        }
         let transcriber = dependencies.batchTranscriber
         let sleep = dependencies.clock.sleep
         let usageRecorder = secondPassUsageRecorder
@@ -1412,11 +1446,12 @@ extension DictationSessionController {
                 usageRecorder?.record(UsageEntry(
                     date: Date(),
                     feature: .secondPass,
-                    backend: .mistral,
-                    model: MistralBatchTranscription.model,
+                    backend: request.engine == .mistral ? .mistral : .bundledHelper,
+                    model: request.model,
                     audioSeconds: request.audioSeconds,
-                    costEUR: MistralPricing.dictationCost(
-                        model: MistralBatchTranscription.model, audioSeconds: request.audioSeconds)
+                    costEUR: request.engine == .mistral
+                        ? MistralPricing.dictationCost(model: request.model, audioSeconds: request.audioSeconds)
+                        : nil
                 ))
                 return try await transcriber.transcribe(
                     wav: request.wav,

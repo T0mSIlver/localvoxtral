@@ -57,6 +57,13 @@ final class MistralBatchTranscriptionTests: XCTestCase {
 
     // MARK: - Wire shape
 
+    func testTheBundledHelpersRequestCarriesNoKey() {
+        let request = MistralBatchTranscription.request(
+            endpoint: URL(string: "http://127.0.0.1:8471/v1/audio/transcriptions")!,
+            apiKey: "", wav: Data(), language: nil, contextBias: [], timeout: 30)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+    }
+
     func testTheRequestIsAMultipartPostWithTheWavAndOneFieldPerTerm() throws {
         let wav = Data([0x52, 0x49, 0x46, 0x46, 0x00, 0xFF])
         let request = MistralBatchTranscription.request(

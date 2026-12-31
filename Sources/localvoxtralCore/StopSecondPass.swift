@@ -6,6 +6,13 @@ import Synchronization
 /// text replaces the realtime text only when it answers before the deadline;
 /// otherwise the realtime text is committed as it is.
 package enum StopSecondPass {
+    /// Who transcribes the dictation again.
+    package enum Engine: Equatable, Sendable {
+        case mistral
+        /// The bundled speech helper's second model, on this Mac.
+        case bundledHelper
+    }
+
     // MARK: - Deadline
 
     /// Measured from a datacenter link on 2026-09-26 (`voxtral-mini-latest`,
@@ -72,6 +79,21 @@ package enum StopSecondPass {
         private static func key(_ endpoint: URL) -> String {
             "\(endpoint.scheme ?? "")://\(endpoint.host ?? ""):\(endpoint.port ?? 0)"
         }
+    }
+
+    /// The bundled helper's deadline has no upload in it, only the decode.
+    /// Cohere Transcribe 2 (4-bit) measured 0.3 s for 7 s of audio, 0.8 s for
+    /// 19 s and 2.8 s for 71 s on an M1 Pro, and 3.6 s for 71 s on an M2; the
+    /// allowance is twice the M2's rate.
+    package static let bundledHelperDeadlineSecondsPerAudioMinute: Double = 6.0
+    /// Past this the stop would wait 7 s or more for the text, so a longer
+    /// dictation keeps its realtime text.
+    package static let bundledHelperMaxAudioSeconds: Double = 180
+
+    package static func bundledHelperDeadline(audioSeconds: Double) -> Duration {
+        let seconds = baseDeadlineSeconds
+            + max(audioSeconds, 0) / 60 * bundledHelperDeadlineSecondsPerAudioMinute
+        return .milliseconds(Int((seconds * 1_000).rounded(.up)))
     }
 
     // MARK: - Vocabulary

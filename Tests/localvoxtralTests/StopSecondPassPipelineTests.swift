@@ -10,6 +10,8 @@ import XCTest
 /// in Mistral API mode is sent whole to the batch endpoint, and its text
 /// replaces the realtime text only when it answers before the deadline. The
 /// batch endpoint is a fake; the deadline runs on a `ManualSessionClock`.
+/// A bundled dictation gets the same pass from the speech helper's second
+/// model when `bundledSecondPassModelDirectory` names one.
 @MainActor
 final class StopSecondPassPipelineTests: XCTestCase {
     private static let realtimeText = "why is local vogue's codesign identity not picked up"
@@ -254,6 +256,71 @@ final class StopSecondPassPipelineTests: XCTestCase {
                 harness.overlay.committedTexts, [enabled ? Self.batchText : Self.realtimeText],
                 "switch \(enabled)")
         }
+    }
+
+    // MARK: - The bundled helper's second model
+
+    /// The request goes to the helper on this Mac: no key, no cost, and the
+    /// joined project's terms with the trusted-endpoint opt-in off.
+    func testABundledDictationIsTranscribedAgainByTheHelpersSecondModel() async {
+        let transcriber = FakeBatchTranscriber(.text(Self.batchText))
+        let harness = makeHarness(transcriber: transcriber, bundledModelDirectory: "/models/second-model")
+        harness.viewModel.settings.repoVocabularyEnabled = true
+        harness.viewModel.learnedTermStore = storeProposing("inkwell", in: Self.projectDirectory)
+        harness.viewModel.dependencies.repoVocabularyGrounding = FakeRepoVocabularyGrounding(outcome: nil)
+        join(harness, cwd: Self.projectDirectory)
+        let ledger = UsageLedger(fileURL: nil)
+        harness.viewModel.session.secondPassUsageRecorder = ledger
+
+        harness.stop()
+        await awaitStoppedSessionCommit(harness.viewModel)
+
+        XCTAssertEqual(transcriber.calls, [FakeBatchTranscriber.Call(
+            wav: DictationAudioRecording.wav(fromPCM16: Self.pcm),
+            language: nil,
+            contextBias: ["localvoxtral", "Claude Code", "inkwell"],
+            apiKey: "",
+            endpoint: URL(string: "http://127.0.0.1:8471/v1/audio/transcriptions")!
+        )])
+        XCTAssertEqual(harness.overlay.committedTexts, [Self.batchText])
+        let usage = ledger.entries()
+        XCTAssertEqual(usage.map(\.feature), [.secondPass])
+        XCTAssertEqual(usage.map(\.backend), [.bundledHelper])
+        XCTAssertEqual(usage.map(\.model), ["second-model"])
+        XCTAssertEqual(usage.map(\.costEUR), [nil])
+    }
+
+    /// A minute of audio gets 8.5 s, where Mistral's deadline is 3.5 s.
+    func testTheHelpersDeadlineAllowsForItsDecode() async {
+        let transcriber = FakeBatchTranscriber(.held)
+        let harness = makeHarness(
+            transcriber: transcriber, pcm: Data(repeating: 1, count: 32_000 * 60),
+            bundledModelDirectory: "/models/second-model")
+
+        harness.stop()
+        let commit = harness.viewModel.session.polishAndCommitTask
+        _ = await transcriber.called.value(failAfter: 10)
+        await harness.clock.waitForSleepers(1)
+        harness.clock.advance(by: 8)
+        XCTAssertEqual(transcriber.cancelledCount, 0)
+        XCTAssertTrue(harness.overlay.committedTexts.isEmpty)
+        harness.clock.advance(by: 0.5)
+        await commit?.value
+
+        XCTAssertEqual(transcriber.cancelledCount, 1)
+        XCTAssertEqual(harness.overlay.committedTexts, [Self.realtimeText])
+    }
+
+    func testALongBundledDictationKeepsItsRealtimeText() {
+        let transcriber = FakeBatchTranscriber(.text(Self.batchText))
+        let harness = makeHarness(
+            transcriber: transcriber, pcm: Data(repeating: 1, count: 32_000 * 181),
+            bundledModelDirectory: "/models/second-model")
+
+        harness.stop()
+
+        XCTAssertTrue(transcriber.calls.isEmpty)
+        XCTAssertEqual(harness.overlay.committedTexts, [Self.realtimeText])
     }
 
     // MARK: - Context terms (#647)
@@ -618,6 +685,18 @@ final class StopSecondPassPipelineTests: XCTestCase {
         XCTAssertEqual(session.audio.sessionRecording.finish(), Self.pcm, "kept in memory for the backfill")
         settings.mistralStopSecondPassEnabled = true
 
+        settings.dictationBackendMode = .managedLocal
+        session.latchSessionAudio(outputMode: .overlayBuffer)
+        XCTAssertFalse(session.sessionHasStopSecondPass, "the bundled helper has no second model by default")
+        settings.bundledSecondPassModelDirectory = "/models/second-model"
+        session.latchSessionAudio(outputMode: .liveAutoPaste)
+        XCTAssertFalse(session.sessionHasStopSecondPass)
+        session.latchSessionAudio(outputMode: .overlayBuffer)
+        XCTAssertTrue(session.sessionHasStopSecondPass)
+        XCTAssertFalse(session.sessionHasStallBackfill, "stalls are Mistral's")
+        session.audio.sessionRecording.append(Self.pcm)
+        XCTAssertEqual(session.audio.sessionRecording.finish(), Self.pcm)
+
         settings.dictationBackendMode = .externalURL
         session.latchSessionAudio(outputMode: .overlayBuffer)
         XCTAssertFalse(session.sessionHasStopSecondPass)
@@ -733,7 +812,8 @@ final class StopSecondPassPipelineTests: XCTestCase {
         realtimeText: String = realtimeText,
         pcm: Data = pcm,
         clock: ManualSessionClock = ManualSessionClock(),
-        keptAudio: Bool? = nil
+        keptAudio: Bool? = nil,
+        bundledModelDirectory: String? = nil
     ) -> Harness {
         let settings = makeSettings(outputMode: .overlayBuffer)
         if let keptAudio {
@@ -766,18 +846,20 @@ final class StopSecondPassPipelineTests: XCTestCase {
         retainForTestProcessLifetime(viewModel)
         prepareDictation(
             viewModel, secondPass: secondPass, secondPassSetting: secondPassSetting,
-            realtimeText: realtimeText, pcm: pcm)
+            realtimeText: realtimeText, pcm: pcm, bundledModelDirectory: bundledModelDirectory)
         return Harness(viewModel: viewModel, overlay: overlay, clock: clock, recordLog: records)
     }
 
     /// The session state a stop finds after an Overlay Buffer dictation in
-    /// Mistral API mode that kept `pcm`.
+    /// Mistral API mode, or a bundled one with `bundledModelDirectory`, that
+    /// kept `pcm`.
     private func prepareDictation(
         _ viewModel: DictationViewModel,
         secondPass: Bool = true,
         secondPassSetting: Bool? = nil,
         realtimeText: String = realtimeText,
-        pcm: Data = pcm
+        pcm: Data = pcm,
+        bundledModelDirectory: String? = nil
     ) {
         let settings = viewModel.settings
         let session = viewModel.session
@@ -787,7 +869,14 @@ final class StopSecondPassPipelineTests: XCTestCase {
             apiKey: "session-key",
             model: "voxtral-mini-transcribe-realtime-2602"
         )
-        if let secondPassSetting {
+        if let bundledModelDirectory {
+            settings.dictationBackendMode = .managedLocal
+            settings.bundledSecondPassModelDirectory = bundledModelDirectory
+            session.sessionRealtimeConfiguration = RealtimeSessionConfiguration(
+                endpoint: URL(string: ManagedBackendEndpoints.realtimeURLString)!, apiKey: "", model: "m")
+            session.sessionUsesManagedSpeechHelper = true
+            session.latchSessionAudio(outputMode: .overlayBuffer)
+        } else if let secondPassSetting {
             settings.dictationBackendMode = .mistralAPI
             settings.mistralStopSecondPassEnabled = secondPassSetting
             session.latchSessionAudio(outputMode: .overlayBuffer)

@@ -605,8 +605,9 @@ final class DictationSessionController: DictationPhaseReading {
     /// Latched at start: and a full-quality copy with it.
     @ObservationIgnored
     var sessionKeepsFullQualityAudio = false
-    /// Latched at start: an Overlay Buffer dictation in Mistral API mode,
-    /// which is transcribed again on stop (#317).
+    /// Latched at start: an Overlay Buffer dictation which is transcribed
+    /// again on stop (#317), in Mistral API mode or by the bundled helper's
+    /// second model.
     @ObservationIgnored
     var sessionHasStopSecondPass = false
     /// Latched at start: such a dictation, with the second pass turned off

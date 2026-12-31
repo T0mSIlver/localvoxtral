@@ -10,6 +10,7 @@ import Synchronization
 /// process. Serves `GET /health` (the supervisor's readiness probe) and a WebSocket
 /// `/v1/realtime` on the same port, driving one `SpeechASRStreamingSession` per connection.
 /// Which engine backs that session (Voxtral, Nemotron) is `SpeechModelLoader`'s decision.
+/// With a second-pass model it also answers `POST /v1/audio/transcriptions`.
 ///
 /// All model/session access is confined to one serial queue — MLX inference is not
 /// concurrency-safe, and dictation uses one connection at a time anyway. The Network
@@ -17,12 +18,14 @@ import Synchronization
 /// that queue in order.
 public final class RealtimeSpeechServer: @unchecked Sendable {
     private let engine: SpeechASREngine
+    private let secondPass: CohereSecondPass?
     private let transcriptionDelayMs: Int?
     private let stepMilliseconds: Int
     private let utteranceLimit: UtteranceLimit
     private let listener: NWListener
     private let netQueue = DispatchQueue(label: "localvoxtral.speechd.net")
     private let inferenceQueue = DispatchQueue(label: "localvoxtral.speechd.inference")
+    private let inferenceTasks: QueueTaskExecutor
 
     /// Called when the listener dies after serving began; the supervised helper passes
     /// `{ exit(1) }` so a dead port gets the process restarted (mirrors PolishHelper).
@@ -35,6 +38,7 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
         modelID: String?,
         modelRevision: String?,
         modelDirectory: String?,
+        secondPassModelDirectory: String? = nil,
         engine: SpeechASREngineKind? = nil,
         port: UInt16,
         transcriptionDelayMs: Int?,
@@ -65,8 +69,19 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
             FileHandle.standardError.write(Data(
                 "speechd: warm-up \(steps) steps in \(ContinuousClock.now - started)\n".utf8))
         }
+        var secondPass: CohereSecondPass?
+        if let secondPassModelDirectory {
+            do {
+                secondPass = try await SpeechModelLoader.loadSecondPass(directory: secondPassModelDirectory)
+            } catch {
+                // Dictation works without it: the app keeps the streamed text.
+                FileHandle.standardError.write(Data(
+                    "speechd: the second-pass model did not load: \(error)\n".utf8))
+            }
+        }
         return try RealtimeSpeechServer(
             engine: engine,
+            secondPass: secondPass,
             port: port,
             transcriptionDelayMs: transcriptionDelayMs,
             stepMilliseconds: stepMilliseconds,
@@ -78,12 +93,15 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
 
     init(
         engine: SpeechASREngine,
+        secondPass: CohereSecondPass?,
         port: UInt16,
         transcriptionDelayMs: Int?,
         stepMilliseconds: Int,
         utteranceLimit: UtteranceLimit
     ) throws {
         self.engine = engine
+        self.secondPass = secondPass
+        self.inferenceTasks = QueueTaskExecutor(inferenceQueue)
         self.transcriptionDelayMs = transcriptionDelayMs
         self.stepMilliseconds = stepMilliseconds
         self.utteranceLimit = utteranceLimit
@@ -164,7 +182,15 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
         var stopReporter = UtteranceStopReporter()
         // Step timings for the helper log (LVX-33). Inference queue only, like `session`.
         var stepStats = UtteranceStepStats()
-        enum Phase { case http, webSocket }
+        /// The second pass this connection asked for. Network queue only.
+        var transcription: Task<Void, Never>?
+        enum Phase {
+            case http, webSocket
+            /// Waiting for the rest of a `TranscriptionRequest`'s body.
+            case transcriptionBody(contentType: String?, length: Int)
+            /// Plain HTTP, answered or about to be: later bytes are ignored.
+            case answered
+        }
 
         init(stepMilliseconds: Int) {
             self.feed = CoalescingStepFeed(minimumMilliseconds: stepMilliseconds)
@@ -206,8 +232,10 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
         } else {
             connection.cancel()
         }
-        // A health probe never touched the engine.
-        guard ctx.phase == .webSocket else { return }
+        // Nobody waits for the text any more, and a new dictation may wait for the GPU.
+        ctx.transcription?.cancel()
+        // Plain HTTP never opened a session.
+        guard case .webSocket = ctx.phase else { return }
         // A client that disconnects without a final commit (mid-utterance
         // cancel) would otherwise release its session's buffers into the
         // pool with no clear behind them. Serial queue: this lands after
@@ -223,17 +251,33 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
     /// Consume as much of `ctx.buffer` as forms complete units (the HTTP head, then whole WS
     /// frames).
     private func drain(_ connection: NWConnection, _ ctx: Connection) throws {
-        if ctx.phase == .http {
+        if case .http = ctx.phase {
             guard let (head, headerBytes) = WebSocketHandshake.parseRequestHead(ctx.buffer) else {
                 return  // need more bytes
             }
             ctx.buffer.removeFirst(headerBytes)
+
+            if head.path == TranscriptionRequest.path {
+                do {
+                    ctx.phase = .transcriptionBody(
+                        contentType: head.header("content-type"),
+                        length: try TranscriptionRequest.bodyLength(
+                            method: head.method, contentLength: head.header("content-length"),
+                            hasModel: secondPass != nil))
+                } catch {
+                    ctx.phase = .answered
+                    refuse(connection, error)
+                }
+                try drain(connection, ctx)
+                return
+            }
 
             guard head.isWebSocketUpgrade, let key = head.header("sec-websocket-key") else {
                 // Plain HTTP: the readiness probe. Anything else also gets a simple 200 so a
                 // stray GET can't wedge the supervisor. The pid lets the supervisor tell
                 // its own child from another process on the port (#1760).
                 let json = #"{"status":"ok","pid":\#(ProcessInfo.processInfo.processIdentifier)}"#
+                ctx.phase = .answered
                 self.rawSend(connection, WebSocketHandshake.httpResponse(status: "200 OK", json: json),
                              thenClose: true)
                 return
@@ -246,8 +290,15 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
             self.sendServer(connection, .sessionCreated)
         }
 
+        if case .transcriptionBody(let contentType, let length) = ctx.phase, ctx.buffer.count >= length {
+            let body = Data(ctx.buffer.prefix(length))
+            ctx.buffer = Data()
+            ctx.phase = .answered
+            transcribe(body, contentType: contentType, connection, ctx)
+        }
+
         // WebSocket phase: decode every complete frame currently buffered.
-        while ctx.phase == .webSocket, !ctx.feed.isClosed {
+        while case .webSocket = ctx.phase, !ctx.feed.isClosed {
             let result = try WebSocketFrameCodec.decode(ctx.buffer)
             guard case .frame(let frame, let consumed) = result else { break }
             ctx.buffer.removeFirst(consumed)
@@ -366,6 +417,52 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
         }
     }
 
+    /// Answers a `TranscriptionRequest`, behind whatever the inference queue already holds.
+    /// A task, not a block on the queue: the model looks for cancellation between tokens, so
+    /// a client that leaves frees the GPU without waiting for the whole decode.
+    private func transcribe(
+        _ body: Data, contentType: String?, _ connection: NWConnection, _ ctx: Connection
+    ) {
+        ctx.transcription = Task.detached(executorPreference: inferenceTasks) { [weak self, secondPass] in
+            guard let self, let secondPass, !Task.isCancelled else { return }
+            do {
+                let request = try TranscriptionRequest(contentType: contentType, body: body)
+                let started = ContinuousClock.now
+                let text = try secondPass.transcribe(request.samples, terms: request.terms.terms)
+                // Counts only: the text and the terms never reach the log.
+                FileHandle.standardError.write(Data(
+                    "speechd: second pass: \(request.samples.count / 16) ms of audio, \(request.terms.terms.count) terms, \(text.count) chars in \(ContinuousClock.now - started)\n".utf8))
+                self.rawSend(
+                    connection,
+                    WebSocketHandshake.httpResponse(
+                        status: "200 OK", json: TranscriptionRequest.answer(text: text)),
+                    thenClose: true)
+            } catch let refusal as TranscriptionRequest.Refusal {
+                self.refuse(connection, refusal)
+            } catch is CancellationError {
+                FileHandle.standardError.write(Data("speechd: second pass cancelled\n".utf8))
+            } catch {
+                FileHandle.standardError.write(Data("speechd: second pass failed: \(error)\n".utf8))
+                self.rawSend(
+                    connection,
+                    WebSocketHandshake.httpResponse(
+                        status: "500 Internal Server Error",
+                        json: TranscriptionRequest.failure(message: "the second-pass model failed")),
+                    thenClose: true)
+            }
+        }
+    }
+
+    private func refuse(_ connection: NWConnection, _ refusal: TranscriptionRequest.Refusal) {
+        FileHandle.standardError.write(Data(
+            "speechd: second pass refused: \(refusal.status), \(refusal.message)\n".utf8))
+        rawSend(
+            connection,
+            WebSocketHandshake.httpResponse(
+                status: refusal.status, json: TranscriptionRequest.failure(message: refusal.message)),
+            thenClose: true)
+    }
+
     /// One step into the utterance's stats, and the slow-step line the first time one
     /// is slow. Must be called on `inferenceQueue`.
     private static func recordStep(
@@ -450,6 +547,18 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
     }
 }
 
+/// Runs a task's jobs on a dispatch queue, in order with the queue's other work.
+private final class QueueTaskExecutor: TaskExecutor {
+    private let queue: DispatchQueue
+
+    init(_ queue: DispatchQueue) { self.queue = queue }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+}
+
 /// Resolves the checkpoint the app pinned into a loaded engine. The engine is the one
 /// the app's catalog names with `--engine`, else inferred from the model
 /// (`SpeechASREngineKind.resolve`).
@@ -500,6 +609,19 @@ enum SpeechModelLoader {
             if lockWeights { logWeightLock(WeightPageLock.lock(model)) }
             return NemotronASREngine(model: model)
         }
+    }
+
+    /// The second-pass model, warm and with its weights locked like the streaming model's.
+    static func loadSecondPass(directory: String) async throws -> CohereSecondPass {
+        let started = ContinuousClock.now
+        let model = try await CohereTranscribe2Model.fromModelDirectory(URL(fileURLWithPath: directory))
+        logWeightLock(WeightPageLock.lock(model))
+        let secondPass = CohereSecondPass(model: model)
+        // The first decode compiles the Metal pipelines.
+        _ = try secondPass.transcribe([Float](repeating: 0, count: 2 * 16_000), terms: [])
+        FileHandle.standardError.write(Data(
+            "speechd: second-pass model ready in \(ContinuousClock.now - started)\n".utf8))
+        return secondPass
     }
 
     /// On stderr and in the unified log beside the app's own Backends lines, so a field

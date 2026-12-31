@@ -109,6 +109,11 @@ public enum PCM16 {
     /// odd byte count (a truncated sample).
     public static func decode(base64: String) -> [Float]? {
         guard let data = Data(base64Encoded: base64) else { return nil }
+        return decode(data)
+    }
+
+    /// The same, from the bytes themselves.
+    public static func decode(_ data: Data) -> [Float]? {
         guard data.count % 2 == 0 else { return nil }
         let count = data.count / 2
         var out = [Float](repeating: 0, count: count)

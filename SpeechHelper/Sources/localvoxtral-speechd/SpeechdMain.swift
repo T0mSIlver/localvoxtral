@@ -44,6 +44,7 @@ struct SpeechdMain {
                 modelID: options.modelID,
                 modelRevision: options.modelRevision,
                 modelDirectory: options.modelDirectory,
+                secondPassModelDirectory: options.secondPassModelDirectory,
                 engine: options.engine,
                 port: options.port,
                 transcriptionDelayMs: options.transcriptionDelayMs,

@@ -20,8 +20,9 @@ package struct UsageEntry: Codable, Equatable, Sendable {
         case dictation
         /// One polish of a dictation.
         case polish
-        /// The Mistral batch transcription an Overlay Buffer dictation gets on
-        /// stop (#317). Its audio was already counted by the realtime socket.
+        /// The transcription an Overlay Buffer dictation gets again on stop
+        /// (#317), by Mistral's batch model or the bundled helper's second one.
+        /// Its audio was already counted by the realtime socket.
         case secondPass
         /// "Suggest terms", from the button or every N dictations.
         case termSuggestions

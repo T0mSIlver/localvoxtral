@@ -118,6 +118,7 @@ final class SettingsStore {
         /// so a release build has neither the key nor the log (LVX-80).
         static let debugLogRealtimeDeltas = "debug.log_realtime_deltas"
         #endif
+        static let bundledSecondPassModelDirectory = "debug.bundled_second_pass_model_directory"
         #if DEBUG || LOCALVOXTRAL_E2E_HARNESS
         /// The runtime half of the control-socket gate, kept SEPARATE from the
         /// capture one: writing records and opening a socket that can start
@@ -887,6 +888,15 @@ final class SettingsStore {
     }
     #endif
 
+    /// The folder of a Cohere Transcribe 2 checkpoint that transcribes an
+    /// Overlay Buffer dictation again on stop, in the bundled speech helper.
+    /// Nil, the default, means no such pass. There is no UI and no model in
+    /// the catalog for it; it is set with
+    ///   `defaults write com.localvoxtral.app debug.bundled_second_pass_model_directory <folder>`
+    /// Read once at launch, so the helper's arguments and the sessions agree
+    /// for as long as the app runs.
+    var bundledSecondPassModelDirectory: String?
+
     #if DEBUG || LOCALVOXTRAL_E2E_HARNESS
     /// Whether this instrumented build opens its local control socket
     /// (`DogfoodControlSocket`), which can start and stop dictations and report
@@ -1282,6 +1292,9 @@ final class SettingsStore {
         #endif
         diagnosticRecordsEnabled = Self.loadBool(
             defaults: defaults, key: Keys.diagnosticRecordsEnabled, fallback: true)
+        let secondPassDirectory = defaults.string(forKey: Keys.bundledSecondPassModelDirectory)?.trimmed ?? ""
+        bundledSecondPassModelDirectory = secondPassDirectory.isEmpty
+            ? nil : (secondPassDirectory as NSString).expandingTildeInPath
         #if DEBUG || LOCALVOXTRAL_E2E_HARNESS
         dogfoodControlSocketEnabled = Self.loadBool(
             defaults: defaults, key: Keys.dogfoodControlSocketEnabled, fallback: false)

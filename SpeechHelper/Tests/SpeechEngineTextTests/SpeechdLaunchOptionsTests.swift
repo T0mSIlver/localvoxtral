@@ -187,6 +187,13 @@ final class SpeechdLaunchOptionsTests: XCTestCase {
         }
     }
 
+    func testTheSecondPassModelIsNamedBesideTheStreamingModel() throws {
+        XCTAssertNil(try SpeechdOptionParser.parse(["--model", "m"]).secondPassModelDirectory)
+        let options = try SpeechdOptionParser.parse(["--model", "m", "--second-pass-model-dir", "/models/c"])
+        XCTAssertEqual(options.modelID, "m")
+        XCTAssertEqual(options.secondPassModelDirectory, "/models/c")
+    }
+
     func testVoxtralDecodeFlagsReachTheTuningAndRefuseNonsense() throws {
         let options = try SpeechdOptionParser.parse([
             "--model", "repo", "--trailing-silence-ms", "400",
