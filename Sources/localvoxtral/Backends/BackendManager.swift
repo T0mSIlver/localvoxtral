@@ -94,8 +94,6 @@ final class BackendManager: ManagedBackendManaging {
     typealias PolishingModelProvider = @MainActor () -> String
     /// Catalog entry the managed dictation helper downloads and loads.
     typealias SpeechModelProvider = @MainActor () -> SpeechModelOption
-    /// Optional local `--model-dir` override for `do_not_publish` checkpoints.
-    typealias LocalSpeechCheckpointProvider = @MainActor () -> SpeechLocalCheckpointOverride?
     /// Megabytes speechd passes to `--cache-limit-mb`. It caps MLX's buffer
     /// cache (freed GPU buffers kept for reuse), not the weights. Voxtral's cache
     /// fills to whatever cap is set while time per step stays flat (#486), so a
@@ -112,12 +110,12 @@ final class BackendManager: ManagedBackendManaging {
     @ObservationIgnored private let supervisorFactory: SupervisorFactory
     @ObservationIgnored private let polishingModelProvider: PolishingModelProvider
     @ObservationIgnored private let speechModelProvider: SpeechModelProvider
-    @ObservationIgnored private let localSpeechCheckpointProvider: LocalSpeechCheckpointProvider
     @ObservationIgnored private var speechdSupervisor: (any ManagedBackendSupervising)?
-    /// The catalog entry the RUNNING speechd was launched with.
+    /// The catalog entry the RUNNING speechd was launched with. A supervisor
+    /// captures its argv at creation, so a selection change while the helper is
+    /// up has to be noticed here — otherwise the next dictation attaches to the
+    /// old model.
     @ObservationIgnored private var speechdLaunchedModel: SpeechModelOption?
-    /// The local `--model-dir` override the RUNNING speechd was launched with.
-    @ObservationIgnored private var speechdLaunchedLocalCheckpoint: SpeechLocalCheckpointOverride?
     /// The speech model whose download started and has not finished. Set until
     /// it completes, so a paused or interrupted download still names its bytes.
     @ObservationIgnored private var speechdPreparingModel: SpeechModelOption?
@@ -155,9 +153,6 @@ final class BackendManager: ManagedBackendManaging {
         speechModelProvider: @escaping SpeechModelProvider = {
             SpeechModelCatalog.defaultOption
         },
-        localSpeechCheckpointProvider: @escaping LocalSpeechCheckpointProvider = {
-            SpeechLocalCheckpointOverride.fromEnvironment()
-        },
         supervisorFactory: @escaping SupervisorFactory = { configuration in
             BackendProcessSupervisor(configuration: configuration)
         }
@@ -166,7 +161,6 @@ final class BackendManager: ManagedBackendManaging {
         self.legacyPortDefense = legacyPortDefense ?? LegacyVoxmlxPortDefense(layout: layout)
         self.polishingModelProvider = polishingModelProvider
         self.speechModelProvider = speechModelProvider
-        self.localSpeechCheckpointProvider = localSpeechCheckpointProvider
         self.supervisorFactory = supervisorFactory
         self.speechdStatus = .stopped
         self.polishdStatus = .stopped
@@ -424,10 +418,7 @@ final class BackendManager: ManagedBackendManaging {
     private func setSupervisor(_ supervisor: (any ManagedBackendSupervising)?, for spec: ManagedBackendSpec) {
         if spec.id == BackendCatalog.speechd.id {
             speechdSupervisor = supervisor
-            if supervisor == nil {
-                speechdLaunchedModel = nil
-                speechdLaunchedLocalCheckpoint = nil
-            }
+            if supervisor == nil { speechdLaunchedModel = nil }
         } else {
             polishdSupervisor = supervisor
         }
@@ -498,11 +489,10 @@ final class BackendManager: ManagedBackendManaging {
         // One snapshot per launch: the selection can change while the model
         // downloads, and the downloader and the helper argv must not disagree.
         let speechModel = spec.id == BackendCatalog.speechd.id ? speechModelProvider() : nil
-        let localCheckpoint = spec.id == BackendCatalog.speechd.id ? localSpeechCheckpointProvider() : nil
 
         let launchedForAnotherModel = spec.id == BackendCatalog.speechd.id
             && supervisorIfCreated(for: spec) != nil
-            && (speechdLaunchedModel != speechModel || speechdLaunchedLocalCheckpoint != localCheckpoint)
+            && speechdLaunchedModel != speechModel
         if isReady(spec), !launchedForAnotherModel {
             setStatus(.ready, for: spec)
             return
@@ -515,7 +505,7 @@ final class BackendManager: ManagedBackendManaging {
             await stopSupervisorKeepingEnsureTask(for: spec)
         }
 
-        try await prepareModel(for: spec, speechModel: speechModel, localCheckpoint: localCheckpoint)
+        try await prepareModel(for: spec, speechModel: speechModel)
         try checkCancellationLeavingStopped(spec)
 
         // A supervisor that is launching, restarting or running owns the
@@ -538,7 +528,7 @@ final class BackendManager: ManagedBackendManaging {
 
         setStatus(.starting, for: spec)
         try checkCancellationLeavingStopped(spec)
-        let supervisor = supervisor(for: spec, speechModel: speechModel, localCheckpoint: localCheckpoint)
+        let supervisor = supervisor(for: spec, speechModel: speechModel)
         do {
             try await startAndWaitUntilReady(supervisor, spec: spec)
         } catch where Task.isCancelled {
@@ -580,19 +570,8 @@ final class BackendManager: ManagedBackendManaging {
 
     private func prepareModel(
         for spec: ManagedBackendSpec,
-        speechModel: SpeechModelOption?,
-        localCheckpoint: SpeechLocalCheckpointOverride? = nil
+        speechModel: SpeechModelOption?
     ) async throws {
-        if spec.id == BackendCatalog.speechd.id, let localCheckpoint {
-            do {
-                try localCheckpoint.validate()
-                speechdPreparingModel = nil
-                return
-            } catch {
-                setStatus(.failed(summary: error.localizedDescription, detail: nil), for: spec)
-                throw error
-            }
-        }
         let request = modelPreparationRequest(for: spec, speechModel: speechModel)
         setStatus(
             .preparingModel(progress: ModelDownloadProgress(downloadedBytes: 0, totalBytes: nil)),
@@ -688,8 +667,7 @@ final class BackendManager: ManagedBackendManaging {
 
     private func supervisor(
         for spec: ManagedBackendSpec,
-        speechModel: SpeechModelOption?,
-        localCheckpoint: SpeechLocalCheckpointOverride? = nil
+        speechModel: SpeechModelOption?
     ) -> any ManagedBackendSupervising {
         switch spec.id {
         case BackendCatalog.speechd.id:
@@ -698,11 +676,10 @@ final class BackendManager: ManagedBackendManaging {
                 return speechdSupervisor
             }
             let supervisor = supervisorFactory(
-                configuration(for: spec, speechModel: speechModel, localCheckpoint: localCheckpoint)
+                configuration(for: spec, speechModel: speechModel)
             )
             speechdSupervisor = supervisor
             speechdLaunchedModel = speechModel
-            speechdLaunchedLocalCheckpoint = localCheckpoint
             startStateMirrorIfNeeded(supervisor: supervisor, spec: spec)
             return supervisor
         case BackendCatalog.polishd.id:
@@ -723,13 +700,12 @@ final class BackendManager: ManagedBackendManaging {
 
     private func configuration(
         for spec: ManagedBackendSpec,
-        speechModel: SpeechModelOption?,
-        localCheckpoint: SpeechLocalCheckpointOverride? = nil
+        speechModel: SpeechModelOption?
     ) -> BackendProcessConfiguration {
         BackendProcessConfiguration(
             name: spec.displayName,
             executableURL: executableURL(for: spec),
-            arguments: arguments(for: spec, speechModel: speechModel, localCheckpoint: localCheckpoint),
+            arguments: arguments(for: spec, speechModel: speechModel),
             environment: processEnvironment(),
             readinessURL: URL(string: "http://127.0.0.1:\(spec.port)/health")!,
             readinessTimeout: readinessTimeout(for: spec),
@@ -752,33 +728,11 @@ final class BackendManager: ManagedBackendManaging {
 
     private func arguments(
         for spec: ManagedBackendSpec,
-        speechModel: SpeechModelOption?,
-        localCheckpoint: SpeechLocalCheckpointOverride? = nil
+        speechModel: SpeechModelOption?
     ) -> [String] {
         let parentPID = "\(Darwin.getpid())"
         switch spec.id {
         case BackendCatalog.speechd.id:
-            if let localCheckpoint {
-                var args = [
-                    "--model-dir",
-                    localCheckpoint.directoryPath,
-                    "--engine",
-                    localCheckpoint.engine.rawValue,
-                    "--port",
-                    "\(spec.port)",
-                    "--parent-pid",
-                    parentPID,
-                    "--cache-limit-mb",
-                    "\(Self.speechdCacheLimitMB)",
-                ]
-                if let delayMs = localCheckpoint.transcriptionDelayMs {
-                    args.append(contentsOf: ["--transcription-delay-ms", "\(delayMs)"])
-                }
-                if localCheckpoint.engine == .cohere, let mode = localCheckpoint.transcriptMode {
-                    args.append(contentsOf: ["--transcript-mode", mode])
-                }
-                return args
-            }
             let option = speechModel ?? speechModelProvider()
             return [
                 "--model",

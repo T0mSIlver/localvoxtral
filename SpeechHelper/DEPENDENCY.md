@@ -1,11 +1,12 @@
 # Dependency: mlx-audio-swift streaming ASR
 
-`SpeechEngine` drives [`T0mSIlver/mlx-audio-swift`](https://github.com/T0mSIlver/mlx-audio-swift)'s
-staging fork of [`Neywa-Labs/mlx-audio-swift`](https://github.com/Neywa-Labs/mlx-audio-swift)
-(formerly `Blaizzy/mlx-audio-swift`; the old links redirect) for the
-VoxtralRealtime, NemotronASR, and CohereTranscribe2 engines as a SwiftPM dependency (product
-`MLXAudioSTT`, MIT-licensed). VoxtralRealtime used to be vendored into `Sources/SpeechEngine/`
-with local patches; those patches were upstreamed (see below), so we depend instead of vendor.
+`SpeechEngine` drives the VoxtralRealtime and NemotronASR engines of
+[`Neywa-Labs/mlx-audio-swift`](https://github.com/Neywa-Labs/mlx-audio-swift) (formerly
+`Blaizzy/mlx-audio-swift`; the old links redirect) as a **SwiftPM dependency** (product
+`MLXAudioSTT`, MIT-licensed), pinned to our fork
+[`T0mSIlver/mlx-audio-swift`](https://github.com/T0mSIlver/mlx-audio-swift) while it carries
+commits upstream lacks (see below). VoxtralRealtime used to be vendored into
+`Sources/SpeechEngine/` with local patches; those were upstreamed, so we depend instead of vendor.
 
 Which engine a launch drives is decided by `SpeechModelLoader` from the repo id (or a
 `--model-dir` checkpoint's `model_type`), and both are adapted to one local contract,
@@ -27,17 +28,24 @@ checkout — we no longer keep a copy here.
 )
 ```
 
-`f487cdcd` (`staging/own-voice-2026-12-30` on `T0mSIlver/mlx-audio-swift`) stacks three verified
-commits cleanly on top of upstream `Neywa-Labs/mlx-audio-swift` `ea001a1` (`v0.2.2`, which adds
-`CohereTranscribe2Model` and raises `swift-transformers` to `1.4.0` / `swift-huggingface` to
-`1.0.1`):
-- `feat/cohere2-context-prompt`: `CohereTranscribe2Options` (`context`, `contextTerms`,
-  `maxContextTokens = 256`) and `encodeContextTerms` for custom `own-voice` Cohere 2 checkpoints
-  (fork-only; stock Cohere 2 regresses on context injection).
-- `feat/voxtral-80ms-prefix-nudge`: `VoxtralRealtimeWordNudge`, `encodePrefixTerms`
-  (`maxSlots = 448`), `prefixTokenIds`, and same-step stream emission (`LVX-130`).
-- `fix/voxtral-encoder-sliding-window` (upstream PR `Neywa-Labs/mlx-audio-swift#420`): fixes
-  `LVX-131` 15 s encoder sliding-window reset.
+`f487cdc` is the fork's `staging/own-voice-2026-12-30` branch: upstream's `ea001a1` (2026-12-09)
+plus three commits.
+
+- The Voxtral encoder's attention window slides past 750 frames, as in Transformers and vLLM.
+  Upstream empties it every 15 s, and the words right after are wrong more often. Open upstream as
+  [#420](https://github.com/Neywa-Labs/mlx-audio-swift/pull/420).
+- A Voxtral stream session emits each token on the step that decodes it, 80 ms sooner, and skips
+  a decoder pass at the end. Open upstream as
+  [#432](https://github.com/Neywa-Labs/mlx-audio-swift/pull/432). The same commit adds
+  `VoxtralRealtimeWordNudge` and `prefixTokenIds`, which stay on the fork: they exist for
+  fine-tuned checkpoints that run at an 80 ms delay (`VoxtralDecodeTuning`).
+- Cohere Transcribe 2 takes a list of terms. speechd doesn't use that model.
+
+When #420 and #432 are in a release, the fork carries only the 80 ms parts.
+
+The 26 upstream commits since the last pin leave the two engines' files alone but for four lines
+of the Voxtral encoder. They raise the floors to swift-transformers 1.4.0 and swift-huggingface
+1.0.1.
 
 The pin before, `3b7a255`, was upstream's merge of
 [#383](https://github.com/Neywa-Labs/mlx-audio-swift/pull/383) (2026-11-09): `sanitize` casts a
@@ -176,9 +184,10 @@ drift onto known-bad versions. We pin the two risky ones exactly:
   the caller's stream ([mlx#4746](https://github.com/ml-explore/mlx/pull/4746)). Never resolve to 0.31.4 or 0.31.5, which carry the `evalLock` deadlock
   ([mlx-swift#428](https://github.com/ml-explore/mlx-swift/issues/428), fixed in 0.31.6). Its
   manifest needs swift-tools-version 6.3.
-- **swift-transformers `exact: "1.4.0"`** — required by upstream `mlx-audio-swift` `ea001a1`
-  (`v0.2.2`) and built under Xcode 27 / Swift 6.4. Pinned exact as a transitive constraint to
-  keep resolution deterministic.
+- **swift-transformers `exact: "1.4.0"`** — upstream's floor. Versions from 1.2 failed to
+  compile under Xcode 26; 1.4.0 builds under Xcode 27, which the packaging lane runs. Not
+  directly imported here — it's a transitive dep of mlx-audio-swift — so SPM warns it's
+  "unused"; that's expected, the pin exists to freeze the graph.
 
 This mlx-swift may differ from `PolishHelper`'s (0.31.6). Both helpers share the app's
 `mlx-swift_Cmlx.bundle`, which holds the polishing helper's Metal kernels. So `package_app.sh`
@@ -186,7 +195,7 @@ ships this helper's kernels as `localvoxtral-speechd.metallib`, and the helper s
 `GPU.metallib` to them at launch (`SpeechMetalLibrary`, which needs mlx-swift 0.32 or later).
 On the shared kernels, Nemotron emitted no tokens with mlx-swift 0.32.3 (#1947).
 
-`swift-huggingface` (`exact: "1.0.1"`) matches upstream `ea001a1`'s resolved graph. Its swift-xet
+`swift-huggingface` (`exact: "1.0.1"`) is upstream's floor. Its swift-xet
 dependency sits behind the `Xet` trait, which nothing here enables, so the graph no longer pulls
 swift-xet or the swift-nio stack. `Package.resolved` is checked in (as in `PolishHelper`) to lock
 the full transitive closure.
@@ -195,7 +204,7 @@ the full transitive closure.
 
 1. Bump the `revision:` to the new upstream SHA (and re-pin the three graph deps to whatever the
    new upstream `Package.resolved` uses, keeping the two `exact` constraints above satisfied —
-   never let mlx-swift reach 0.31.4/0.31.5 or swift-transformers reach 1.2).
+   never let mlx-swift reach 0.31.4/0.31.5).
 2. Re-run the equivalence checklist: diff the new `Models/VoxtralRealtime/` and
    `Models/NemotronASR/` trees (plus `Generation.swift` / `GLMASR/STTOutput.swift`) against the
    previous SHA and confirm nothing we depend on regressed, and that the delta-routing

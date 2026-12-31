@@ -14,87 +14,6 @@ public struct SpeechStreamDelta: Sendable, Equatable {
     }
 }
 
-/// Output transcript formatting mode for engines that expose native clean vs
-/// verbatim modes (Cohere Transcribe 2 `<|clean|>` / `<|verbatim|>`).
-public enum SpeechTranscriptMode: String, Sendable, Equatable, CaseIterable {
-    case clean
-    case verbatim
-}
-
-/// One offline transcription request decoded from `POST /v1/audio/transcriptions`.
-public struct SpeechOfflineTranscriptionRequest: Sendable, Equatable {
-    public let samples: [Float]
-    public let sampleRate: Int
-    public let language: String?
-    public let context: String?
-    public let contextTerms: [String]
-    public let transcriptMode: SpeechTranscriptMode?
-    public let wordTimestamps: Bool
-
-    public init(
-        samples: [Float],
-        sampleRate: Int = 16_000,
-        language: String? = nil,
-        context: String? = nil,
-        contextTerms: [String] = [],
-        transcriptMode: SpeechTranscriptMode? = nil,
-        wordTimestamps: Bool = false
-    ) {
-        self.samples = samples
-        self.sampleRate = sampleRate
-        self.language = language
-        self.context = context
-        self.contextTerms = contextTerms
-        self.transcriptMode = transcriptMode
-        self.wordTimestamps = wordTimestamps
-    }
-}
-
-/// Word-level alignment span returned when `wordTimestamps` is requested.
-public struct SpeechWordTimestamp: Sendable, Equatable {
-    public let word: String
-    public let start: Double
-    public let end: Double
-
-    public init(word: String, start: Double, end: Double) {
-        self.word = word
-        self.start = start
-        self.end = end
-    }
-}
-
-/// Segment span returned by offline transcription.
-public struct SpeechTranscriptionSegment: Sendable, Equatable {
-    public let start: Double
-    public let end: Double
-    public let text: String
-    public let words: [SpeechWordTimestamp]
-
-    public init(start: Double, end: Double, text: String, words: [SpeechWordTimestamp] = []) {
-        self.start = start
-        self.end = end
-        self.text = text
-        self.words = words
-    }
-}
-
-/// Result of one offline `POST /v1/audio/transcriptions` decode.
-public struct SpeechOfflineTranscriptionResult: Sendable, Equatable {
-    public let text: String
-    public let language: String?
-    public let segments: [SpeechTranscriptionSegment]
-
-    public init(
-        text: String,
-        language: String? = nil,
-        segments: [SpeechTranscriptionSegment] = []
-    ) {
-        self.text = text
-        self.language = language
-        self.segments = segments
-    }
-}
-
 /// The slice of a streaming-ASR engine `RealtimeSpeechServer` needs: feed audio,
 /// read the growing transcript, flush the trailing partial, and say when the
 /// engine stopped decoding on its own. One session per utterance, confined to
@@ -118,6 +37,17 @@ public protocol SpeechASRStreamingSession: AnyObject, Sendable {
 
 /// A loaded ASR model that opens one streaming session per utterance.
 public protocol SpeechASREngine: Sendable {
+    /// - Parameters:
+    ///   - transcriptionDelayMs: the latency knob, in milliseconds of audio the
+    ///     engine may hold back before emitting text. Each engine maps it to its
+    ///     own equivalent (Voxtral's transcription delay, Nemotron's chunk size).
+    ///   - utteranceLimit: how long one session may run before it stops decoding
+    ///     and reports `UtteranceStop.lengthLimit` (#314).
+    ///   - terms: the connection's `context_bias` list. Voxtral puts the first ones
+    ///     in its prompt at the delay its fine-tunes run at
+    ///     (`VoxtralDecodeTuning.takesPrefixTerms`); Nemotron ignores them (LVX-2).
+    ///   - language: the connection's dictation language, an ISO 639-1 code, or nil
+    ///     to let the model detect it. Nemotron conditions on it; Voxtral ignores it.
     func makeSession(
         transcriptionDelayMs: Int?,
         utteranceLimit: UtteranceLimit,
@@ -128,22 +58,13 @@ public protocol SpeechASREngine: Sendable {
     func warmUpSamples(transcriptionDelayMs: Int?) -> Int
 }
 
-/// An ASR engine that also serves offline whole-utterance `POST /v1/audio/transcriptions`
-/// requests on the server's shared serial MLX inference queue (e.g. Cohere Transcribe 2).
-public protocol SpeechOfflineASREngine: SpeechASREngine {
-    func transcribeOffline(
-        _ request: SpeechOfflineTranscriptionRequest
-    ) throws -> SpeechOfflineTranscriptionResult
-}
-
-/// Which ASR engine `speechd` drives for a model. The app names it with
+/// Which streaming engine `speechd` drives for a model. The app names it with
 /// `--engine`, from its catalog (`SpeechEngineKind` on `SpeechModelOption`,
 /// same raw values). Without the flag the helper infers it from the repo id,
 /// or from a `--model-dir` checkpoint's `config.json`.
 public enum SpeechASREngineKind: String, Sendable, CaseIterable {
     case voxtral
     case nemotron
-    case cohere
 
     /// The engine to load: the one `--engine` names, else the inference
     /// below, which stays the default for a development run against a custom
@@ -166,15 +87,12 @@ public enum SpeechASREngineKind: String, Sendable, CaseIterable {
     /// Voxtral conversion than anything else.
     public static func infer(fromModelID id: String?) -> SpeechASREngineKind {
         guard let id else { return .voxtral }
-        let lower = id.lowercased()
-        if lower.contains("cohere") { return .cohere }
-        if lower.contains("nemotron") { return .nemotron }
-        return .voxtral
+        return id.lowercased().contains("nemotron") ? .nemotron : .voxtral
     }
 
     /// `--model-dir` carries no repo id, so read the checkpoint's own
-    /// `model_type` ("nemotron_asr", "cohere_asr_v2", "voxtral_realtime").
-    /// A missing or unreadable config keeps the Voxtral fallback.
+    /// `model_type` ("nemotron_asr"). A missing or unreadable config keeps the
+    /// Voxtral fallback, so a custom directory behaves as it always did.
     public static func infer(fromModelDirectory directory: URL) -> SpeechASREngineKind {
         guard let data = try? Data(contentsOf: directory.appending(path: "config.json")),
               let object = try? JSONSerialization.jsonObject(with: data),

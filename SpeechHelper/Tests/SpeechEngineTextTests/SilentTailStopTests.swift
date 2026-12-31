@@ -27,17 +27,4 @@ final class SilentTailStopTests: XCTestCase {
         XCTAssertFalse(stop.observe(token: pad, position: 50))
         XCTAssertTrue(stop.observe(token: pad, position: 51))
     }
-
-    func testExtraPrefixTokensShiftsStopPosition() {
-        let stop = SilentTailStop(
-            realSamples: 10 * 1_280,
-            delayMs: 80,
-            leftPadTokens: 32,
-            extraPrefixTokens: 64,
-            padTokens: 2,
-            padTokenId: 32
-        )
-        // 32 leftPad + 64 extraPrefix + 10 audio + 1 delay(80ms) = 107
-        XCTAssertEqual(stop.fromPosition, 107)
-    }
 }

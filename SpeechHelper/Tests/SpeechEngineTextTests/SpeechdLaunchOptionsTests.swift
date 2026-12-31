@@ -187,26 +187,21 @@ final class SpeechdLaunchOptionsTests: XCTestCase {
         }
     }
 
-    func testCohereAndVoxtral80msTuningFlags() throws {
-        let cohere = try SpeechdOptionParser.parse([
-            "--model-dir", "/tmp/cohere2",
-            "--engine", "cohere",
-            "--transcript-mode", "verbatim",
+    func testVoxtralDecodeFlagsReachTheTuningAndRefuseNonsense() throws {
+        let options = try SpeechdOptionParser.parse([
+            "--model", "repo", "--trailing-silence-ms", "400",
+            "--nudge-window", "12", "--nudge-threshold", "0.5",
         ])
-        XCTAssertEqual(cohere.engine, .cohere)
-        XCTAssertEqual(cohere.modelDirectory, "/tmp/cohere2")
-        XCTAssertEqual(cohere.transcriptMode, .verbatim)
-
-        let vox = try SpeechdOptionParser.parse([
-            "--model-dir", "/tmp/vox80",
-            "--transcription-delay-ms", "80",
-            "--trailing-silence-ms", "800",
-            "--nudge-window", "8",
-            "--nudge-threshold", "0.35",
-        ])
-        XCTAssertEqual(vox.transcriptionDelayMs, 80)
-        XCTAssertEqual(vox.trailingSilenceMilliseconds, 800)
-        XCTAssertEqual(vox.wordNudgeWindow, 8)
-        XCTAssertEqual(vox.wordNudgeThreshold ?? 0, 0.35, accuracy: 1e-6)
+        XCTAssertEqual(
+            options.voxtralOverrides.tuning(delayMs: 80),
+            VoxtralDecodeTuning(
+                delayMs: 80, trailingSilenceMilliseconds: 400, nudgeWindow: 12, nudgeThreshold: 0.5))
+        for (flag, value) in [
+            ("--trailing-silence-ms", "-1"), ("--nudge-window", "65"), ("--nudge-threshold", "0"),
+        ] {
+            XCTAssertThrowsError(try SpeechdOptionParser.parse(["--model", "repo", flag, value])) {
+                XCTAssertEqual($0 as? SpeechdOptionError, .invalidValue(flag))
+            }
+        }
     }
 }

@@ -19,10 +19,7 @@ public enum StreamingSpeechBenchmark {
             modelRevision: options.modelRevision,
             modelDirectory: options.modelDirectory,
             engine: options.engine,
-            transcriptMode: options.transcriptMode,
-            trailingSilenceMilliseconds: options.trailingSilenceMilliseconds,
-            wordNudgeWindow: options.wordNudgeWindow,
-            wordNudgeThreshold: options.wordNudgeThreshold
+            voxtralOverrides: options.voxtralOverrides
         )
         let loaded = clock.now
         let audio = try BenchmarkAudio.make(

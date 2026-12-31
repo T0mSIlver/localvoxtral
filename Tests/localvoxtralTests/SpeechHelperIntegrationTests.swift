@@ -689,7 +689,7 @@ final class SpeechHelperIntegrationTests: XCTestCase {
         await fulfillment(of: [disconnected], timeout: 5)
 
         switch engine {
-        case .nemotron, .cohere:
+        case .nemotron:
             XCTAssertEqual(
                 stops.snapshot().deltas,
                 ["\(limitSeconds)-second limit reached; start again."],

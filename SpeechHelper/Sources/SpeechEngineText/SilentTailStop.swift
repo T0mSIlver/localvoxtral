@@ -23,20 +23,16 @@ public struct SilentTailStop: Sendable {
     private var silentRun = 0
 
     /// - Parameters:
-    ///   - realSamples: the audio the session took before the stop (including any
-    ///     promoted trailing silence flush such as `pad08`).
+    ///   - realSamples: the audio the session took before the stop.
     ///   - delayMs: the session's transcription delay.
-    ///   - extraPrefixTokens: extra 32-token-aligned prefix slots ahead of audio when
-    ///     `prefixTokenIds.count > leftPadTokens`.
     public init(
         realSamples: Int,
         delayMs: Int,
         leftPadTokens: Int,
-        extraPrefixTokens: Int = 0,
         padTokens: Int,
         padTokenId: Int
     ) {
-        let realRegion = leftPadTokens + max(0, extraPrefixTokens) + Self.audioTokens(samples: realSamples)
+        let realRegion = leftPadTokens + Self.audioTokens(samples: realSamples)
         self.fromPosition = realRegion + Self.delayTokens(delayMs: delayMs)
         self.padTokens = max(1, padTokens)
         self.padTokenId = padTokenId

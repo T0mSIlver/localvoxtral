@@ -81,25 +81,6 @@ final class SpeechASREngineKindTests: XCTestCase {
         )
     }
 
-    func testCohereRepoAndConfigMapToCohereEngine() throws {
-        XCTAssertEqual(
-            SpeechASREngineKind.infer(fromModelID: "CohereLabs/cohere-transcribe-2.0"),
-            .cohere
-        )
-        XCTAssertEqual(
-            SpeechASREngineKind.infer(
-                fromModelDirectory: try makeCheckpoint(#"{"model_type":"cohere_asr_v2"}"#)
-            ),
-            .cohere
-        )
-        XCTAssertEqual(
-            SpeechASREngineKind.resolve(
-                named: .cohere, modelID: nil, modelDirectory: "/tmp/custom"
-            ),
-            .cohere
-        )
-    }
-
     private func makeCheckpoint(_ config: String) throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "speech-engine-kind-\(UUID().uuidString)")
