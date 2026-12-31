@@ -47,6 +47,7 @@ struct SpeechdMain {
                 engine: options.engine,
                 port: options.port,
                 transcriptionDelayMs: options.transcriptionDelayMs,
+                voxtralOverrides: options.voxtralOverrides,
                 cacheLimitMB: options.cacheLimitMB,
                 stepMilliseconds: options.stepMilliseconds,
                 utteranceLimit: options.utteranceLimit

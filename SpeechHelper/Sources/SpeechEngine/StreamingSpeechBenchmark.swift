@@ -18,7 +18,8 @@ public enum StreamingSpeechBenchmark {
             modelID: options.modelID,
             modelRevision: options.modelRevision,
             modelDirectory: options.modelDirectory,
-            engine: options.engine
+            engine: options.engine,
+            voxtralOverrides: options.voxtralOverrides
         )
         let loaded = clock.now
         let audio = try BenchmarkAudio.make(

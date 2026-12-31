@@ -38,6 +38,7 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
         engine: SpeechASREngineKind? = nil,
         port: UInt16,
         transcriptionDelayMs: Int?,
+        voxtralOverrides: VoxtralDecodeOverrides = VoxtralDecodeOverrides(),
         cacheLimitMB: Int,
         stepMilliseconds: Int = 80,
         utteranceLimit: UtteranceLimit = UtteranceLimit()
@@ -48,6 +49,7 @@ public final class RealtimeSpeechServer: @unchecked Sendable {
             modelRevision: modelRevision,
             modelDirectory: modelDirectory,
             engine: engine,
+            voxtralOverrides: voxtralOverrides,
             lockWeights: true
         )
         let started = ContinuousClock.now
@@ -459,6 +461,7 @@ enum SpeechModelLoader {
         modelRevision: String?,
         modelDirectory: String?,
         engine: SpeechASREngineKind?,
+        voxtralOverrides: VoxtralDecodeOverrides = VoxtralDecodeOverrides(),
         lockWeights: Bool = false
     ) async throws -> SpeechASREngine {
         switch SpeechASREngineKind.resolve(
@@ -473,7 +476,7 @@ enum SpeechModelLoader {
                 fromPretrained: { try await VoxtralRealtimeModel.fromPretrained($0) }
             )
             if lockWeights { logWeightLock(WeightPageLock.lock(model)) }
-            return VoxtralASREngine(model: model)
+            return VoxtralASREngine(model: model, overrides: voxtralOverrides)
         case .nemotron:
             let model = try await loadModel(
                 modelID: modelID,

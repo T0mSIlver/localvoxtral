@@ -16,6 +16,7 @@ public struct SpeechdLaunchOptions: Equatable {
     public var port: UInt16 = 8471
     public var parentPID: pid_t?
     public var transcriptionDelayMs: Int?
+    public var voxtralOverrides = VoxtralDecodeOverrides()
     public var cacheLimitMB = 2048
     /// The smallest streaming step (`--step-ms`); see `CoalescingStepFeed`.
     public var stepMilliseconds = 80
@@ -118,6 +119,21 @@ public enum SpeechdOptionParser {
                     throw SpeechdOptionError.invalidValue(flag)
                 }
                 options.transcriptionDelayMs = milliseconds
+            case "--trailing-silence-ms":
+                guard let milliseconds = Int(try value(flag)), (0...5_000).contains(milliseconds) else {
+                    throw SpeechdOptionError.invalidValue(flag)
+                }
+                options.voxtralOverrides.trailingSilenceMilliseconds = milliseconds
+            case "--nudge-window":
+                guard let window = Int(try value(flag)), (0...64).contains(window) else {
+                    throw SpeechdOptionError.invalidValue(flag)
+                }
+                options.voxtralOverrides.nudgeWindow = window
+            case "--nudge-threshold":
+                guard let threshold = Float(try value(flag)), threshold > 0, threshold <= 4 else {
+                    throw SpeechdOptionError.invalidValue(flag)
+                }
+                options.voxtralOverrides.nudgeThreshold = threshold
             case "--cache-limit-mb":
                 guard let megabytes = Int(try value(flag)), megabytes >= 0 else {
                     throw SpeechdOptionError.invalidValue(flag)

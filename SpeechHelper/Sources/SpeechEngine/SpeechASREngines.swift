@@ -12,17 +12,23 @@ import SpeechEngineText
 
 final class VoxtralASREngine: SpeechASREngine, @unchecked Sendable {
     private let model: VoxtralRealtimeModel
+    private let overrides: VoxtralDecodeOverrides
 
-    init(model: VoxtralRealtimeModel) {
+    init(model: VoxtralRealtimeModel, overrides: VoxtralDecodeOverrides) {
         self.model = model
+        self.overrides = overrides
     }
 
     func makeSession(
         transcriptionDelayMs: Int?,
         utteranceLimit: UtteranceLimit,
-        terms _: SessionTerms,
+        terms: SessionTerms,
         language _: String?
     ) -> SpeechASRStreamingSession {
+        let delayMs = transcriptionDelayMs ?? model.config.transcriptionDelayMs
+        let tuning = overrides.tuning(delayMs: delayMs)
+        let prefixTerms = tuning.takesPrefixTerms
+            ? Array(terms.terms.prefix(VoxtralDecodeTuning.maxPrefixTerms)) : []
         // The decoder emits one token per audio frame, so the token cap is the
         // limit expressed in this model's frame rate.
         let maxDecodedTokens = utteranceLimit.maxDecodedTokens(
@@ -32,12 +38,19 @@ final class VoxtralASREngine: SpeechASREngine, @unchecked Sendable {
             session: model.makeStreamSession(
                 temperature: 0.0,
                 maxTokens: maxDecodedTokens,
-                transcriptionDelayMs: transcriptionDelayMs
+                transcriptionDelayMs: delayMs,
+                prefixTokenIds: prefixTerms.isEmpty
+                    ? []
+                    : model.encodePrefixTerms(prefixTerms, maxSlots: VoxtralDecodeTuning.maxPrefixSlots),
+                wordNudge: tuning.wordNudge.map {
+                    VoxtralRealtimeWordNudge(windowSize: $0.window, threshold: $0.threshold)
+                }
             ),
             maxDecodedTokens: maxDecodedTokens,
-            delayMs: transcriptionDelayMs ?? model.config.transcriptionDelayMs,
+            delayMs: delayMs,
             leftPadTokens: model.config.nLeftPadTokens,
-            padTokenId: model.config.streamingPadTokenId
+            padTokenId: model.config.streamingPadTokenId,
+            trailingSilenceSamples: tuning.trailingSilenceSamples
         )
     }
 }
@@ -48,6 +61,7 @@ final class VoxtralASRSession: SpeechASRStreamingSession, @unchecked Sendable {
     private let delayMs: Int
     private let leftPadTokens: Int
     private let padTokenId: Int
+    private let trailingSilenceSamples: Int
     private var samplesTaken = 0
 
     /// Pad tokens in a row, past the transcription delay, that end a stop's flush
@@ -60,13 +74,15 @@ final class VoxtralASRSession: SpeechASRStreamingSession, @unchecked Sendable {
         maxDecodedTokens: Int,
         delayMs: Int,
         leftPadTokens: Int,
-        padTokenId: Int
+        padTokenId: Int,
+        trailingSilenceSamples: Int
     ) {
         self.session = session
         self.maxDecodedTokens = maxDecodedTokens
         self.delayMs = delayMs
         self.leftPadTokens = leftPadTokens
         self.padTokenId = padTokenId
+        self.trailingSilenceSamples = trailingSilenceSamples
     }
 
     func step(_ samples: [Float]) -> SpeechStreamDelta {
@@ -82,28 +98,42 @@ final class VoxtralASRSession: SpeechASRStreamingSession, @unchecked Sendable {
     /// decodes what `finish()` would: the pad plus one token of zeros, which stands in
     /// for `finish()`'s trailing zeros and reaches its last position. With no audio, or
     /// a session already ended, `finish()` runs as before.
+    ///
+    /// The tuning's trailing silence goes first and counts as audio, so the silent tail
+    /// is looked for after it.
     func finish() -> SpeechStreamDelta {
         guard samplesTaken > 0, !session.isFinished else {
             let delta = session.finish()
             return SpeechStreamDelta(text: delta.text, tokenIds: delta.tokenIds)
         }
+        var text = ""
+        var ids: [Int] = []
+        if trailingSilenceSamples > 0 {
+            let delta = step([Float](repeating: 0, count: trailingSilenceSamples))
+            text += delta.text
+            ids += delta.tokenIds
+            guard !session.isFinished else {
+                Memory.clearCache()
+                return SpeechStreamDelta(text: text, tokenIds: ids)
+            }
+        }
         let spt = SilentTailStop.samplesPerToken
+        // A term prefix longer than the left pad pushes the audio back by whole slots.
+        let audioStart = leftPadTokens + session.prefixExtraTokens
         var stop = SilentTailStop(
-            realSamples: samplesTaken, delayMs: delayMs, leftPadTokens: leftPadTokens,
+            realSamples: samplesTaken, delayMs: delayMs, leftPadTokens: audioStart,
             padTokens: Self.silentTailTokens, padTokenId: padTokenId
         )
-        let promptLength = 1 + leftPadTokens + SilentTailStop.delayTokens(delayMs: delayMs)
+        let promptLength = 1 + audioStart + SilentTailStop.delayTokens(delayMs: delayMs)
         let alignment = SilentTailStop.alignmentSamples(after: samplesTaken)
         // After `z` pad tokens, `step` has read the positions below
         // `alignedRegion + z - 1`; the front end holds back up to one token more.
-        let alignedRegion = leftPadTokens + (samplesTaken + alignment) / spt
+        let alignedRegion = audioStart + (samplesTaken + alignment) / spt
         // The pad, plus the token of zeros that reaches `finish()`'s last position.
         let padTokens = SilentTailStop.rightPadTokens(delayMs: delayMs) + 1
         var fed = min(padTokens, max(1, stop.fromPosition + stop.padTokens + 2 - alignedRegion))
         var chunk = alignment + fed * spt
         var observed = session.tokens.count
-        var text = ""
-        var ids: [Int] = []
         flush: while true {
             let delta = session.step([Float](repeating: 0, count: chunk))
             text += delta.text

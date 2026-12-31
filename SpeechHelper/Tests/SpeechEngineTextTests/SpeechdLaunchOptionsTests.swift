@@ -186,4 +186,22 @@ final class SpeechdLaunchOptionsTests: XCTestCase {
             )
         }
     }
+
+    func testVoxtralDecodeFlagsReachTheTuningAndRefuseNonsense() throws {
+        let options = try SpeechdOptionParser.parse([
+            "--model", "repo", "--trailing-silence-ms", "400",
+            "--nudge-window", "12", "--nudge-threshold", "0.5",
+        ])
+        XCTAssertEqual(
+            options.voxtralOverrides.tuning(delayMs: 80),
+            VoxtralDecodeTuning(
+                delayMs: 80, trailingSilenceMilliseconds: 400, nudgeWindow: 12, nudgeThreshold: 0.5))
+        for (flag, value) in [
+            ("--trailing-silence-ms", "-1"), ("--nudge-window", "65"), ("--nudge-threshold", "0"),
+        ] {
+            XCTAssertThrowsError(try SpeechdOptionParser.parse(["--model", "repo", flag, value])) {
+                XCTAssertEqual($0 as? SpeechdOptionError, .invalidValue(flag))
+            }
+        }
+    }
 }
