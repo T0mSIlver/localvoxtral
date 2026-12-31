@@ -231,6 +231,18 @@ final class BackendManagerTests: XCTestCase {
         )
     }
 
+    func testSpeechdIsToldOfTheSecondPassModelWhenOneIsSet() async throws {
+        let supervisorFactory = FakeSupervisorFactory()
+        supervisorFactory.statesByName[BackendCatalog.speechd.displayName] = [.running]
+        let manager = makeManager(
+            secondPassModelDirectoryProvider: { "/models/second-model" }, supervisorFactory: supervisorFactory)
+
+        try await manager.ensureReady(dictation: true, polishing: false)
+
+        let arguments = try XCTUnwrap(supervisorFactory.createdConfigurations.first).arguments
+        XCTAssertEqual(arguments.suffix(2), ["--second-pass-model-dir", "/models/second-model"])
+    }
+
     /// Regression: launch arguments are captured at supervisor creation, so a
     /// stop must DROP the supervisor — a kept one would relaunch with stale
     /// settings (field-hit 2026-07-17: changing a launch setting and toggling
@@ -1298,6 +1310,7 @@ final class BackendManagerTests: XCTestCase {
         speechModelProvider: @escaping BackendManager.SpeechModelProvider = {
             SpeechModelCatalog.defaultOption
         },
+        secondPassModelDirectoryProvider: @escaping BackendManager.SecondPassModelDirectoryProvider = { nil },
         supervisorFactory: FakeSupervisorFactory
     ) -> BackendManager {
         BackendManager(
@@ -1306,6 +1319,7 @@ final class BackendManagerTests: XCTestCase {
             legacyPortDefense: legacyPortDefense,
             polishingModelProvider: polishingModelProvider,
             speechModelProvider: speechModelProvider,
+            secondPassModelDirectoryProvider: secondPassModelDirectoryProvider,
             supervisorFactory: { configuration in
                 supervisorFactory.makeSupervisor(configuration: configuration)
             }

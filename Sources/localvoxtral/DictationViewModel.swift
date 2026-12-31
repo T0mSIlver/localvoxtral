@@ -550,7 +550,8 @@ final class DictationViewModel: DictationPhaseReading {
             backendManager
             ?? BackendManager(
                 polishingModelProvider: { settings.resolvedManagedLLMPolishingModel },
-                speechModelProvider: { settings.resolvedManagedSpeechModel }
+                speechModelProvider: { settings.resolvedManagedSpeechModel },
+                secondPassModelDirectoryProvider: { settings.bundledSecondPassModelDirectory }
             )
         self.managesRuntimeServices = startRuntimeServices
         let context = SessionContextResolver(settings: settings, textInsertion: textInsertion)

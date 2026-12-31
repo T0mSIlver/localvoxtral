@@ -725,9 +725,9 @@ extension DictationSessionController {
 
     /// Overlay Buffer with polishing polishes settled pieces while the user
     /// speaks (#709), unless early polish is off: then the stop polishes the
-    /// whole text, as before #709. Not with a second pass: Mistral's realtime
-    /// stream settles nothing before the stop, and the batch text replaces
-    /// the realtime text there anyway. Latched after `latchSessionAudio`,
+    /// whole text, as before #709. Not with a second pass: its text replaces
+    /// the realtime text the pieces were polished from, and Mistral's
+    /// realtime stream settles nothing before the stop anyway. Latched after `latchSessionAudio`,
     /// which decides the second pass.
     func armEarlyPolish(outputMode: DictationOutputMode) {
         earlyPolishRun?.cancel()
@@ -772,11 +772,15 @@ extension DictationSessionController {
             && settings.dictationHistoryRetention.savesDictations
         sessionKeepsFullQualityAudio = sessionStoresAudio && settings.dictationAudioFullQualityEnabled
         audio.fullQualityRecording.begin(enabled: sessionKeepsFullQualityAudio)
-        let secondPassApplies = settings.dictationBackendMode == .mistralAPI
-            && outputMode == .overlayBuffer
-        sessionHasStopSecondPass = secondPassApplies && settings.mistralStopSecondPassEnabled
-        sessionStopSecondPassTurnedOff = secondPassApplies && !settings.mistralStopSecondPassEnabled
-        sessionHasStallBackfill = secondPassApplies
+        let isOverlay = outputMode == .overlayBuffer
+        let isMistralOverlay = isOverlay && settings.dictationBackendMode == .mistralAPI
+        let hasBundledPass = isOverlay && settings.dictationBackendMode == .managedLocal
+            && settings.bundledSecondPassModelDirectory != nil
+        sessionHasStopSecondPass = hasBundledPass
+            || (isMistralOverlay && settings.mistralStopSecondPassEnabled)
+        sessionStopSecondPassTurnedOff = isMistralOverlay && !settings.mistralStopSecondPassEnabled
+        // The stalls are Mistral's.
+        sessionHasStallBackfill = isMistralOverlay
         audio.sessionRecording.begin(
             enabled: sessionStoresAudio || sessionHasStopSecondPass || sessionHasStallBackfill)
     }

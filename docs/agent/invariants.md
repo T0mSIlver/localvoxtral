@@ -415,7 +415,7 @@ there is not.
   cannot fill the queue, and the unchallenged poll itself still gets only a
   new challenge.
 
-- **The Mistral second pass holds the text back, never the world** (#317).
+- **The second pass holds the text back, never the world** (#317).
   An Overlay Buffer dictation in Mistral API mode is sent whole to the batch
   endpoint on stop (`DictationSessionController+StopCommit.swift`,
   `StopSecondPass`), and the commit waits up to the deadline for it. What
@@ -460,6 +460,17 @@ there is not.
   goes last against the 100-term cap: a listed term nobody says is
   sometimes written anyway. A new dictation that cancels
   the pass saves the realtime text as not inserted, as it does for a polish.
+  A bundled dictation takes the same path when
+  `SettingsStore.bundledSecondPassModelDirectory` names a model: speechd
+  loads it beside the streaming one (`--second-pass-model-dir`) and answers
+  the batch request on its own port. The request stays on the Mac, so it
+  carries the context without the opt-in, as a local polish does. Both models
+  share speechd's one inference queue, and the stop waits for a decode
+  instead of an upload. Hence a deadline of its own, no pass over 3 minutes
+  of audio, and a decode that ends between two tokens once the app drops the
+  request, so the next dictation does not queue behind it. The helper runs
+  without the model when it fails to load: the pass is then refused, and the
+  realtime text stays.
 - **Early polish reuses a piece only when the stop would have sent it the
   same way** (#709). In Overlay Buffer with polishing, `EarlyPolishRun`
   polishes each settled piece (whole sentences past 30 words of backend
@@ -480,8 +491,9 @@ there is not.
   words than polishing it alone on the #709 replay. The stop waits for the
   piece in flight and keeps it rather than cancelling it, because polishd
   keeps generating a dropped request on its one slot. Sessions with a
-  second pass never start early polish: Mistral's realtime stream settles
-  nothing before the stop, and the batch text replaces the realtime text.
+  second pass never start early polish: its text replaces the realtime text
+  the pieces were polished from, and Mistral's realtime stream settles
+  nothing before the stop.
   With **Polish while you speak** off (`SettingsStore.earlyPolishEnabled`,
   default on for the bundled helper only) no run starts, and the stop takes
   the pre-#709 path unchanged.

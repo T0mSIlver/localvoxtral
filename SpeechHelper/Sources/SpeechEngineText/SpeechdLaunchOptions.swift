@@ -10,6 +10,9 @@ public struct SpeechdLaunchOptions: Equatable {
     /// development against a custom repo that intentionally follows main.
     public var modelRevision: String?
     public var modelDirectory: String?
+    /// `--second-pass-model-dir`: a Cohere Transcribe 2 checkpoint that answers
+    /// `TranscriptionRequest`. Nil refuses those requests.
+    public var secondPassModelDirectory: String?
     /// `--engine voxtral|nemotron`, from the app's catalog. Nil infers the
     /// engine from the model (`SpeechASREngineKind.resolve`).
     public var engine: SpeechASREngineKind?
@@ -99,6 +102,8 @@ public enum SpeechdOptionParser {
                 options.modelRevision = try value(flag)
             case "--model-dir":
                 options.modelDirectory = try value(flag)
+            case "--second-pass-model-dir":
+                options.secondPassModelDirectory = try value(flag)
             case "--engine":
                 guard let engine = SpeechASREngineKind(rawValue: try value(flag)) else {
                     throw SpeechdOptionError.invalidValue(flag)

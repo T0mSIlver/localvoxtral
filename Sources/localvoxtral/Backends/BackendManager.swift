@@ -94,6 +94,8 @@ final class BackendManager: ManagedBackendManaging {
     typealias PolishingModelProvider = @MainActor () -> String
     /// Catalog entry the managed dictation helper downloads and loads.
     typealias SpeechModelProvider = @MainActor () -> SpeechModelOption
+    /// `SettingsStore.bundledSecondPassModelDirectory`.
+    typealias SecondPassModelDirectoryProvider = @MainActor () -> String?
     /// Megabytes speechd passes to `--cache-limit-mb`. It caps MLX's buffer
     /// cache (freed GPU buffers kept for reuse), not the weights. Voxtral's cache
     /// fills to whatever cap is set while time per step stays flat (#486), so a
@@ -110,6 +112,7 @@ final class BackendManager: ManagedBackendManaging {
     @ObservationIgnored private let supervisorFactory: SupervisorFactory
     @ObservationIgnored private let polishingModelProvider: PolishingModelProvider
     @ObservationIgnored private let speechModelProvider: SpeechModelProvider
+    @ObservationIgnored private let secondPassModelDirectoryProvider: SecondPassModelDirectoryProvider
     @ObservationIgnored private var speechdSupervisor: (any ManagedBackendSupervising)?
     /// The catalog entry the RUNNING speechd was launched with. A supervisor
     /// captures its argv at creation, so a selection change while the helper is
@@ -153,6 +156,7 @@ final class BackendManager: ManagedBackendManaging {
         speechModelProvider: @escaping SpeechModelProvider = {
             SpeechModelCatalog.defaultOption
         },
+        secondPassModelDirectoryProvider: @escaping SecondPassModelDirectoryProvider = { nil },
         supervisorFactory: @escaping SupervisorFactory = { configuration in
             BackendProcessSupervisor(configuration: configuration)
         }
@@ -161,6 +165,7 @@ final class BackendManager: ManagedBackendManaging {
         self.legacyPortDefense = legacyPortDefense ?? LegacyVoxmlxPortDefense(layout: layout)
         self.polishingModelProvider = polishingModelProvider
         self.speechModelProvider = speechModelProvider
+        self.secondPassModelDirectoryProvider = secondPassModelDirectoryProvider
         self.supervisorFactory = supervisorFactory
         self.speechdStatus = .stopped
         self.polishdStatus = .stopped
@@ -734,7 +739,7 @@ final class BackendManager: ManagedBackendManaging {
         switch spec.id {
         case BackendCatalog.speechd.id:
             let option = speechModel ?? speechModelProvider()
-            return [
+            var arguments = [
                 "--model",
                 option.repoID,
                 "--model-revision",
@@ -748,6 +753,10 @@ final class BackendManager: ManagedBackendManaging {
                 "--cache-limit-mb",
                 "\(Self.speechdCacheLimitMB)",
             ]
+            if let directory = secondPassModelDirectoryProvider() {
+                arguments += ["--second-pass-model-dir", directory]
+            }
+            return arguments
         case BackendCatalog.polishd.id:
             let repoID = polishingModelProvider()
             var arguments = [

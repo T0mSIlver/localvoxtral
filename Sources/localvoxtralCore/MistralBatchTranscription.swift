@@ -7,7 +7,8 @@ import FoundationNetworking
 /// Mistral's batch transcription endpoint (`POST /v1/audio/transcriptions`),
 /// used for the second pass an Overlay Buffer dictation gets on stop in
 /// Mistral API mode (#317) and for the stall backfill: the model takes up to
-/// 100 `context_bias` terms.
+/// 100 `context_bias` terms. The bundled speech helper answers the same
+/// request for its own second pass; it takes no key and ignores `model`.
 ///
 /// The model is Voxtral Mini Transcribe 3 (`voxtral-mini-transcribe-3-0`).
 /// Mistral deprecated the 2602 batch model (`voxtral-mini-2602`, alias
@@ -98,7 +99,9 @@ package enum MistralBatchTranscription {
     ) -> URLRequest {
         var request = URLRequest(url: endpoint, timeoutInterval: timeout)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue(
             "multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = multipartBody(

@@ -339,7 +339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let manager = BackendManager(
             polishingModelProvider: { settings.resolvedManagedLLMPolishingModel },
-            speechModelProvider: { settings.resolvedManagedSpeechModel }
+            speechModelProvider: { settings.resolvedManagedSpeechModel },
+            secondPassModelDirectoryProvider: { settings.bundledSecondPassModelDirectory }
         )
         settingsStore = settings
         backendManager = manager
